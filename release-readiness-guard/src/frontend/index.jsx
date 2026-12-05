@@ -5,12 +5,13 @@ import { invoke } from '@forge/bridge';
 const App = () => {
   const [audit, setAudit] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [fixing, setFixing] = useState(false);
   const [posting, setPosting] = useState(false);
-  const [postMsg, setPostMsg] = useState('');
+  const [actionMsg, setActionMsg] = useState('');
 
   const fetchAudit = async () => {
     setLoading(true);
-    setPostMsg('');
+    setActionMsg('');
     const res = await invoke('runAudit');
     setAudit(res);
     setLoading(false);
@@ -20,13 +21,26 @@ const App = () => {
     fetchAudit();
   }, []);
 
+  const handleAutoFix = async () => {
+    setFixing(true);
+    setActionMsg('');
+    const res = await invoke('autoFix');
+    setFixing(false);
+    if (res.success && res.updatedAudit) {
+      setAudit(res.updatedAudit);
+      setActionMsg(`✨ ${res.message}`);
+    } else {
+      setActionMsg(`❌ ${res.error || 'Auto-fix failed'}`);
+    }
+  };
+
   const handlePostReport = async () => {
     if (!audit) return;
     setPosting(true);
     const summaryText = `Readiness Score: ${audit.readinessScore}/100 (${audit.verdict}) | Findings: ${audit.findings.length > 0 ? audit.findings.join(' ; ') : 'All checks passed!'}`;
     const res = await invoke('postReport', { reportSummary: summaryText });
     setPosting(false);
-    setPostMsg(res.success ? 'Audit report posted to comments!' : `Error: ${res.error}`);
+    setActionMsg(res.success ? '✅ Audit report posted to comments!' : `❌ ${res.error}`);
   };
 
   if (loading) {
@@ -59,7 +73,7 @@ const App = () => {
         </SectionMessage>
       ) : (
         <SectionMessage appearance="confirmation" title="All Release Checks Passed">
-          <Text>This issue meets all production readiness criteria.</Text>
+          <Text>This issue meets all production readiness & governance criteria.</Text>
         </SectionMessage>
       )}
       {audit.passedChecks.length > 0 && (
@@ -71,12 +85,17 @@ const App = () => {
         </Stack>
       )}
       <Stack space="space.100">
-        <Button appearance="primary" isDisabled={posting} onClick={handlePostReport}>
+        {audit.readinessScore < 100 && (
+          <Button appearance="primary" isDisabled={fixing} onClick={handleAutoFix}>
+            {fixing ? 'Auto-Generating Criteria...' : '✨ 1-Click AI Auto-Fix (Add Criteria & Plan)'}
+          </Button>
+        )}
+        <Button appearance={audit.readinessScore === 100 ? 'primary' : 'default'} isDisabled={posting} onClick={handlePostReport}>
           {posting ? 'Posting Report...' : 'Post Official Audit Report Comment'}
         </Button>
         <Button appearance="subtle" onClick={fetchAudit}>Re-run Audit</Button>
       </Stack>
-      {postMsg && <Text><Strong>{postMsg}</Strong></Text>}
+      {actionMsg && <Text><Strong>{actionMsg}</Strong></Text>}
     </Stack>
   );
 };

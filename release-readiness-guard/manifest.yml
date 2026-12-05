@@ -1,33 +1,77 @@
 modules:
   jira:issueContext:
     - key: release-readiness-context
-      label: Release Readiness Audit
       resource: main
       resolver:
         function: resolverFn
       render: native
       title: AI Release Readiness & Risk Guard
+      label: Release Readiness Audit
+  jira:projectPage:
+    - key: release-command-center
+      resource: projectPageRes
+      resolver:
+        function: resolverFn
+      render: native
+      title: Release Command Center
   rovo:agent:
     - key: release-readiness-guard-agent
       name: Release Readiness Guard
-      description: AI agent that audits Jira issues for release readiness and posts audit reports.
+      description: Enterprise AI agent that audits Jira issues and entire project releases, computes readiness scores, auto-fixes missing acceptance criteria, and posts audit reports.
       prompt: >
-        You are the Release Readiness & Risk Guard. Always call audit-release-readiness first when given a Jira issue key.
+        You are the Release Readiness & Risk Guard, an expert DevSecOps and Release Management AI assistant.
+        Use 'audit-release-readiness' to evaluate a single Jira issue, 'auto-fix-release-readiness' to generate and append missing Acceptance Criteria and QA checklists, 'audit-project-release' to evaluate an entire project's Go/No-Go release gate, and 'post-readiness-report' to post official audit comments.
+      conversationStarters:
+        - Audit Jira project MP for Go/No-Go release readiness
+        - Audit Jira issue MP-1 and auto-fix missing criteria
+        - Post an official release audit report on MP-1
       actions:
         - audit-release-readiness
+        - auto-fix-release-readiness
+        - audit-project-release
+        - post-readiness-report
+  rovo:mcp:
+    - key: release-guard-mcp
+      name: Release Readiness Guard MCP
+      tools:
+        - audit-release-readiness
+        - auto-fix-release-readiness
+        - audit-project-release
         - post-readiness-report
   action:
     - key: audit-release-readiness
       name: Audit Release Readiness
       function: auditFn
       actionVerb: GET
-      description: Fetches a Jira issue by key and computes a 0-100 Release Readiness Score.
+      description: Fetches a Jira issue by key and computes a 0-100 Release Readiness Score with risk findings.
       inputs:
         issueKey:
           title: Jira Issue Key
           type: string
           required: true
-          description: The Jira issue key to audit
+          description: The Jira issue key to audit (e.g., MP-1)
+    - key: auto-fix-release-readiness
+      name: Auto-Fix Release Readiness Criteria
+      function: autoFixFn
+      actionVerb: UPDATE
+      description: Generates tailored Acceptance Criteria, QA Verification, and Rollback Plan and appends them to the Jira issue description.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira issue key to auto-fix
+    - key: audit-project-release
+      name: Audit Project Release Gate
+      function: projectAuditFn
+      actionVerb: GET
+      description: Audits all issues in a Jira project to compute overall readiness percentage and Go/No-Go release gate verdict.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: true
+          description: The Jira project key (e.g., MP)
     - key: post-readiness-report
       name: Post Release Audit Comment
       function: postCommentFn
@@ -49,16 +93,29 @@ modules:
       handler: resolver.handler
     - key: auditFn
       handler: rovo-agent.auditReleaseReadiness
+    - key: autoFixFn
+      handler: rovo-agent.autoFixReleaseReadiness
+    - key: projectAuditFn
+      handler: rovo-agent.auditProjectRelease
     - key: postCommentFn
       handler: rovo-agent.postReadinessReport
 resources:
   - key: main
     path: src/frontend/index.jsx
+  - key: projectPageRes
+    path: src/frontend/project-page.jsx
 permissions:
   scopes:
     - read:jira-work
     - write:jira-work
 app:
+  rovo:
+    tag: relguard
+    description: AI Release Readiness & Risk Guard for Jira issues and project release gates
+    keywords:
+      - release-readiness
+      - risk-audit
+      - devsecops
   runtime:
     name: nodejs24.x
     memoryMB: 256
