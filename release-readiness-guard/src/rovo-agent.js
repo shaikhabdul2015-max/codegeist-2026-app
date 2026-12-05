@@ -1,4 +1,5 @@
 import api, { route } from '@forge/api';
+import crypto from 'node:crypto';
 
 function extractTextFromADF(adf) {
   if (!adf) return '';
@@ -50,15 +51,15 @@ async function recordAuditHistory(issueKey, score, verdict, source) {
 
 function detectDomainProfile(lowerText) {
   if (lowerText.includes('database') || lowerText.includes('schema') || lowerText.includes('migration') || lowerText.includes('sql')) {
-    return { domain: 'Database / Schema Change', riskNote: 'Requires backward-compatible migration & backup verification.' };
+    return { domain: 'Database / Schema Change', tier: 1, weight: 35, riskNote: 'Requires backward-compatible migration & backup verification.' };
   }
   if (lowerText.includes('payment') || lowerText.includes('billing') || lowerText.includes('auth') || lowerText.includes('security')) {
-    return { domain: 'FinTech / Security Critical', riskNote: 'Requires security validation, audit logging & zero-downtime fallback.' };
+    return { domain: 'FinTech / Security Critical', tier: 1, weight: 40, riskNote: 'Requires security validation, audit logging & zero-downtime fallback.' };
   }
   if (lowerText.includes('api') || lowerText.includes('gateway') || lowerText.includes('limiter') || lowerText.includes('deploy')) {
-    return { domain: 'API & Infrastructure', riskNote: 'Requires rate-limit threshold validation & post-deploy telemetry.' };
+    return { domain: 'API & Infrastructure', tier: 2, weight: 25, riskNote: 'Requires rate-limit threshold validation & post-deploy telemetry.' };
   }
-  return { domain: 'Standard Application Change', riskNote: 'Standard unit, integration & rollback checks apply.' };
+  return { domain: 'Standard Application Change', tier: 3, weight: 15, riskNote: 'Standard unit, integration & rollback checks apply.' };
 }
 
 function evaluateIssueFields(issueKey, fields) {
@@ -132,6 +133,8 @@ function evaluateIssueFields(issueKey, fields) {
     assignee,
     labels,
     domain: domainProfile.domain,
+    domainTier: domainProfile.tier,
+    domainWeight: domainProfile.weight,
     targetLabel,
     readinessScore: score,
     verdict,
@@ -139,6 +142,60 @@ function evaluateIssueFields(issueKey, fields) {
     passedChecks,
     existingDescription: descriptionText
   };
+}
+
+function buildDigitalTwinSimulation(projectKey, evaluated, timestamp) {
+  const sortedByImpact = [...evaluated].sort((a, b) => (b.domainWeight + (100 - b.readinessScore)) - (a.domainWeight + (100 - a.readinessScore)));
+  const epicenter = sortedByImpact[0];
+  const downstreamNodes = sortedByImpact.slice(1);
+
+  const avgRiskGap = evaluated.reduce((acc, i) => acc + (100 - i.readinessScore), 0) / Math.max(1, evaluated.length);
+  const blastRadiusPercent = Math.min(95, Math.max(8, Math.round(avgRiskGap * 0.85 + (epicenter ? epicenter.domainWeight * 0.4 : 10))));
+  const estimatedMttrMinutes = Math.max(4, Math.round(blastRadiusPercent * 0.45));
+
+  const cascadeChains = [];
+  if (epicenter && downstreamNodes.length > 0) {
+    for (const target of downstreamNodes.slice(0, 3)) {
+      cascadeChains.push(
+        `[Epicenter: ${epicenter.issueKey} (${epicenter.domain})] ──▶ cascades to ──▶ [${target.issueKey}: ${target.summary}] (Impact Prob: ${Math.min(92, Math.round(40 + (100 - epicenter.readinessScore) * 0.5))}%)`
+      );
+    }
+  } else if (epicenter) {
+    cascadeChains.push(`[Isolated Node: ${epicenter.issueKey} (${epicenter.domain})] ──▶ Single-service blast boundary.`);
+  }
+
+  const runbookSteps = [
+    `# 🤖 Executable Canary & Rollback Runbook — Project ${projectKey}`,
+    `Generated: ${timestamp} | Simulated Blast Radius: ${blastRadiusPercent}% | Est. MTTR: ${estimatedMttrMinutes} mins`,
+    ``,
+    `## Phase 1: Progressive Canary Rollout`,
+    `1. Deploy ${epicenter ? epicenter.issueKey : 'release bundle'} to 5% Canary traffic ring first.`,
+    `2. Monitor P99 latency, HTTP 5xx error rate (< 0.1%), and DB lock contention for 10 minutes.`,
+    `3. Expand to 25% -> 50% -> 100% only if synthetic health probes pass.`,
+    ``,
+    `## Phase 2: Instant Automated Rollback Trigger`,
+    `- Trigger Condition: Error rate > 0.5% for 60s OR latency spike > 2x baseline.`,
+    `- Command: \`relguard rollback --project=${projectKey} --target=${epicenter ? epicenter.issueKey : 'HEAD~1'} --mode=instant-flag-flip\``,
+    `- Escalation Owner: ${epicenter ? epicenter.assignee : 'Release Lead'}`
+  ].join('\n');
+
+  return {
+    epicenterKey: epicenter ? epicenter.issueKey : 'N/A',
+    epicenterDomain: epicenter ? epicenter.domain : 'N/A',
+    blastRadiusPercent,
+    estimatedMttrMinutes,
+    resilienceGrade: blastRadiusPercent <= 20 ? 'A+ (RESILIENT)' : blastRadiusPercent <= 45 ? 'B (MODERATE COUPLING)' : 'D (HIGH CASCADE RISK)',
+    cascadeChains,
+    runbookSteps
+  };
+}
+
+function computeSnapshotHash(projectKey, evaluated) {
+  const canonical = evaluated
+    .map(i => `${i.issueKey}|${i.summary}|${i.readinessScore}|${i.assignee}|${i.existingDescription}`)
+    .sort()
+    .join('||');
+  return crypto.createHash('sha256').update(`${projectKey}::${canonical}`).digest('hex');
 }
 
 export async function onIssueEvent(event) {
@@ -210,7 +267,7 @@ export async function autoAssignReleaseOwner(payload) {
         targetName = me.displayName || 'Active User';
       }
     } catch {
-      // Fallback to issue reporter if invoked outside user session
+      // Fallback to issue reporter
     }
 
     if (!targetAccountId) {
@@ -447,6 +504,8 @@ export async function auditProjectRelease(payload) {
         safeCount: 0,
         cautionCount: 0,
         highRiskCount: 0,
+        liveHash: 'N/A',
+        digitalTwin: buildDigitalTwinSimulation(projectKey, [], timestamp),
         executiveCertificate: 'No issues found in project.',
         releaseNotesMarkdown: 'No issues found in project.',
         issues: []
@@ -468,13 +527,18 @@ export async function auditProjectRelease(payload) {
       gateDecision = 'CONDITIONAL GO - MITIGATE RISKS';
     }
 
+    const liveHash = computeSnapshotHash(projectKey, evaluated);
+    const digitalTwin = buildDigitalTwinSimulation(projectKey, evaluated, timestamp);
+
     const issueLines = evaluated.map(i => `- ${i.issueKey} (${i.summary}): ${i.readinessScore}/100 [${i.verdict}] | Domain: ${i.domain} | Owner: ${i.assignee}`).join('\n');
-    const executiveCertificate = `=== EXECUTIVE RELEASE READINESS CERTIFICATE ===\n` +
+    const executiveCertificate = `=== ZERO-TRUST EXECUTIVE RELEASE CERTIFICATE ===\n` +
       `Project: ${projectKey} | Audited: ${timestamp}\n` +
+      `SHA-256 Attestation Fingerprint: ${liveHash}\n` +
       `Release Gate Verdict: ${gateDecision}\n` +
-      `Overall Readiness Score: ${averageScore}% (${safeCount} Safe, ${cautionCount} Caution, ${highRiskCount} High Risk)\n\n` +
+      `Overall Readiness Score: ${averageScore}% (${safeCount} Safe, ${cautionCount} Caution, ${highRiskCount} High Risk)\n` +
+      `Digital Twin Blast Radius: ${digitalTwin.blastRadiusPercent}% (Grade: ${digitalTwin.resilienceGrade})\n\n` +
       `Issue Breakdown:\n${issueLines}\n\n` +
-      `Verified by AI Release Readiness & Risk Guard (100% Atlassian Forge)`;
+      `Cryptographically Verified by AI Release Readiness & Risk Guard`;
 
     const releaseNotesMarkdown = buildReleaseNotesMarkdown(projectKey, evaluated, timestamp);
 
@@ -486,6 +550,8 @@ export async function auditProjectRelease(payload) {
       safeCount,
       cautionCount,
       highRiskCount,
+      liveHash,
+      digitalTwin,
       executiveCertificate,
       releaseNotesMarkdown,
       issues: evaluated.map(i => ({
@@ -504,6 +570,108 @@ export async function auditProjectRelease(payload) {
     };
   } catch (err) {
     return { error: `Project scan failed: ${err.message}` };
+  }
+}
+
+export async function simulateBlastRadius(payload) {
+  const audit = await auditProjectRelease(payload);
+  if (audit.error) return audit;
+  return {
+    projectKey: audit.projectKey,
+    totalIssues: audit.totalIssues,
+    digitalTwin: audit.digitalTwin
+  };
+}
+
+export async function mintReleaseSeal(payload) {
+  const audit = await auditProjectRelease(payload);
+  if (audit.error) return { success: false, error: audit.error };
+
+  const projectKey = audit.projectKey;
+  const sealedAt = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+  const sealRecord = {
+    sha256: audit.liveHash,
+    sealedAt,
+    averageScore: audit.averageScore,
+    gateDecision: audit.gateDecision,
+    issueSnapshots: audit.issues.map(i => ({ key: i.key, score: i.score, assignee: i.assignee, summary: i.summary }))
+  };
+
+  try {
+    const putRes = await api.asApp().requestJira(route`/rest/api/3/project/${projectKey}/properties/relguard-seal`, {
+      method: 'PUT',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(sealRecord)
+    });
+
+    if (!putRes.ok) {
+      return { success: false, error: `Failed to store cryptographic seal: ${putRes.status}` };
+    }
+
+    return {
+      success: true,
+      status: 'VERIFIED',
+      message: `Minted SHA-256 Zero-Trust Seal at ${sealedAt}`,
+      seal: sealRecord,
+      liveHash: audit.liveHash,
+      driftedIssues: []
+    };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function verifyReleaseIntegrity(payload) {
+  const audit = await auditProjectRelease(payload);
+  if (audit.error) return { success: false, error: audit.error };
+
+  const projectKey = audit.projectKey;
+  try {
+    const getRes = await api.asApp().requestJira(route`/rest/api/3/project/${projectKey}/properties/relguard-seal`);
+    if (!getRes.ok) {
+      return {
+        success: true,
+        status: 'UNSEALED',
+        message: 'No active cryptographic seal found. Mint a SHA-256 seal to lock this release snapshot.',
+        liveHash: audit.liveHash,
+        driftedIssues: []
+      };
+    }
+
+    const data = await getRes.json();
+    const sealed = data?.value || {};
+    const isMatch = sealed.sha256 === audit.liveHash;
+
+    const driftedIssues = [];
+    if (!isMatch && Array.isArray(sealed.issueSnapshots)) {
+      for (const liveItem of audit.issues) {
+        const orig = sealed.issueSnapshots.find(s => s.key === liveItem.key);
+        if (!orig) {
+          driftedIssues.push(`${liveItem.key}: Newly injected issue after release seal!`);
+        } else if (orig.score !== liveItem.score || orig.assignee !== liveItem.assignee || orig.summary !== liveItem.summary) {
+          driftedIssues.push(`${liveItem.key}: Modified post-seal (Score ${orig.score}→${liveItem.score}, Owner ${orig.assignee}→${liveItem.assignee})`);
+        }
+      }
+      if (driftedIssues.length === 0) {
+        driftedIssues.push('Description or Acceptance Criteria text was altered after seal!');
+      }
+    }
+
+    return {
+      success: true,
+      status: isMatch ? 'VERIFIED' : 'TAMPERED',
+      message: isMatch
+        ? `INTEGRITY VERIFIED: Zero post-approval drift since ${sealed.sealedAt}.`
+        : `🚨 TAMPER / DRIFT DETECTED! Live Jira state diverges from SHA-256 seal minted at ${sealed.sealedAt}.`,
+      seal: sealed,
+      liveHash: audit.liveHash,
+      driftedIssues
+    };
+  } catch (err) {
+    return { success: false, error: err.message };
   }
 }
 

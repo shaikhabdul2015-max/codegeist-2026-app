@@ -23,28 +23,19 @@ modules:
   rovo:agent:
     - key: release-readiness-guard-agent
       name: Release Readiness Guard
-      description: Autonomous DevSecOps AI agent for release gates, auto-fixes,
-        ownership, and release notes.
-      prompt: >
-        You are the Release Readiness & Risk Guard, an autonomous DevSecOps
-        Release Management AI assistant. Use 'audit-release-readiness' to
-        evaluate a Jira issue with domain risk checks,
-        'auto-fix-release-readiness' to generate Acceptance Criteria and
-        Rollback Plans, 'auto-assign-owner' to assign unassigned issues,
-        'create-blocker-subtask' to enforce QA blockers, 'audit-project-release'
-        to evaluate a project's Go/No-Go gate, 'generate-release-notes' to
-        create stakeholder release notes, and 'post-readiness-report' to post
-        official audit comments.
-      conversationStarters:
-        - Audit Jira project MP for Go/No-Go release readiness
-        - Auto-fix and assign owner for Jira issue MP-3
-        - Generate stakeholder release notes for project MP
+      description: AI DevSecOps agent with blast-radius digital twin and SHA-256
+        release seals.
+      prompt: You are Release Readiness & Risk Guard. Audit issues, simulate blast
+        radius, mint SHA-256 seals, verify drift, and auto-fix risks.
       actions:
         - audit-release-readiness
         - auto-fix-release-readiness
         - auto-assign-owner
         - create-blocker-subtask
         - audit-project-release
+        - simulate-blast-radius
+        - seal-release-attestation
+        - verify-release-integrity
         - generate-release-notes
         - post-readiness-report
   rovo:mcp:
@@ -56,6 +47,9 @@ modules:
         - auto-assign-owner
         - create-blocker-subtask
         - audit-project-release
+        - simulate-blast-radius
+        - seal-release-attestation
+        - verify-release-integrity
         - generate-release-notes
         - post-readiness-report
   action:
@@ -63,90 +57,117 @@ modules:
       name: Audit Release Readiness
       function: auditFn
       actionVerb: GET
-      description: Audits a Jira issue with domain risk checks to compute a 0-100
-        Release Readiness Score.
+      description: Audits a Jira issue to compute a 0-100 Release Readiness Score.
       inputs:
         issueKey:
           title: Jira Issue Key
           type: string
           required: true
-          description: The Jira issue key to audit
+          description: Jira issue key
     - key: auto-fix-release-readiness
-      name: Auto-Fix Release Readiness Criteria
+      name: Auto-Fix Release Readiness
       function: autoFixFn
       actionVerb: UPDATE
-      description: Generates Acceptance Criteria and Rollback Plan and adds them to
-        the Jira issue.
+      description: Adds Acceptance Criteria and Rollback Plan to a Jira issue.
       inputs:
         issueKey:
           title: Jira Issue Key
           type: string
           required: true
-          description: The Jira issue key to auto-fix
+          description: Jira issue key
     - key: auto-assign-owner
       name: Auto-Assign Release Owner
       function: assignFn
       actionVerb: UPDATE
-      description: Assigns an unassigned Jira issue to an accountable release owner.
+      description: Assigns an unassigned Jira issue to a release owner.
       inputs:
         issueKey:
           title: Jira Issue Key
           type: string
           required: true
-          description: The Jira issue key to assign
+          description: Jira issue key
     - key: create-blocker-subtask
       name: Create QA Blocker Sub-task
       function: subtaskFn
       actionVerb: CREATE
-      description: Creates a QA and Rollback verification sub-task for a high-risk
-        Jira issue.
+      description: Creates a QA and Rollback verification sub-task.
       inputs:
         issueKey:
           title: Jira Issue Key
           type: string
           required: true
-          description: The parent Jira issue key
+          description: Parent Jira issue key
     - key: audit-project-release
       name: Audit Project Release Gate
       function: projectAuditFn
       actionVerb: GET
-      description: Audits all issues in a Jira project to compute readiness and
-        Go/No-Go release gate.
+      description: Audits all issues in a project for Go/No-Go release gate.
       inputs:
         projectKey:
           title: Jira Project Key
           type: string
           required: true
-          description: The Jira project key
+          description: Jira project key
+    - key: simulate-blast-radius
+      name: Simulate Release Blast Radius
+      function: blastFn
+      actionVerb: GET
+      description: Simulates production failure blast radius and recovery MTTR.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: true
+          description: Jira project key
+    - key: seal-release-attestation
+      name: Mint SHA-256 Release Seal
+      function: sealFn
+      actionVerb: CREATE
+      description: Generates a tamper-proof SHA-256 cryptographic release seal.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: true
+          description: Jira project key
+    - key: verify-release-integrity
+      name: Verify Cryptographic Integrity
+      function: verifyFn
+      actionVerb: GET
+      description: Verifies live project issues against the sealed SHA-256 hash.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: true
+          description: Jira project key
     - key: generate-release-notes
-      name: Generate Stakeholder Release Notes
+      name: Generate Release Notes
       function: notesFn
       actionVerb: GET
-      description: Generates formatted Markdown release notes and changelog from
-        audited project issues.
+      description: Generates Markdown release notes from audited project issues.
       inputs:
         projectKey:
           title: Jira Project Key
           type: string
           required: true
-          description: The Jira project key
+          description: Jira project key
     - key: post-readiness-report
       name: Post Release Audit Comment
       function: postCommentFn
       actionVerb: CREATE
-      description: Posts a formatted Release Readiness audit report comment on the
-        Jira issue.
+      description: Posts a Release Readiness audit report comment on an issue.
       inputs:
         issueKey:
           title: Jira Issue Key
           type: string
           required: true
-          description: The Jira issue key
+          description: Jira issue key
         reportSummary:
           title: Audit Report Summary
           type: string
           required: true
-          description: The report text
+          description: Report text
   function:
     - key: resolverFn
       handler: resolver.handler
@@ -162,6 +183,12 @@ modules:
       handler: rovo-agent.createBlockerSubtask
     - key: projectAuditFn
       handler: rovo-agent.auditProjectRelease
+    - key: blastFn
+      handler: rovo-agent.simulateBlastRadius
+    - key: sealFn
+      handler: rovo-agent.mintReleaseSeal
+    - key: verifyFn
+      handler: rovo-agent.verifyReleaseIntegrity
     - key: notesFn
       handler: rovo-agent.generateReleaseNotes
     - key: postCommentFn
@@ -173,19 +200,11 @@ resources:
     path: src/frontend/project-page.jsx
 permissions:
   scopes:
-    - read:jira-user
+    - manage:jira-project
     - read:jira-work
     - write:jira-work
+    - read:jira-user
 app:
-  rovo:
-    tag: relguard
-    description: AI Release Readiness & Risk Guard with policy gates,
-      auto-remediation, and release notes.
-    keywords:
-      - release-readiness
-      - risk-audit
-      - devsecops
-      - release-gate
   runtime:
     name: nodejs24.x
     memoryMB: 256

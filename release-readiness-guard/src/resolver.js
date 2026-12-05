@@ -5,6 +5,8 @@ import {
   autoAssignReleaseOwner,
   createBlockerSubtask,
   auditProjectRelease,
+  mintReleaseSeal,
+  verifyReleaseIntegrity,
   postReadinessReport
 } from './rovo-agent.js';
 
@@ -61,6 +63,16 @@ resolver.define('createBlocker', async ({ context }) => {
 resolver.define('runProjectAudit', async ({ context }) => {
   const projectKey = context.extension.project.key;
   return await auditProjectRelease({ projectKey });
+});
+
+resolver.define('mintSeal', async ({ context }) => {
+  const projectKey = context.extension.project.key;
+  return await mintReleaseSeal({ projectKey });
+});
+
+resolver.define('verifySeal', async ({ context }) => {
+  const projectKey = context.extension.project.key;
+  return await verifyReleaseIntegrity({ projectKey });
 });
 
 resolver.define('postReport', async ({ payload, context }) => {
