@@ -14,20 +14,27 @@ modules:
         function: resolverFn
       render: native
       title: Release Command Center
+  trigger:
+    - key: auto-guard-trigger
+      function: triggerFn
+      events:
+        - avi:jira:created:issue
+        - avi:jira:updated:issue
   rovo:agent:
     - key: release-readiness-guard-agent
       name: Release Readiness Guard
-      description: Enterprise AI agent that audits Jira issues and entire project releases, computes readiness scores, auto-fixes missing acceptance criteria, and posts audit reports.
+      description: AI agent that audits Jira issues, enforces release gates, and auto-fixes missing criteria.
       prompt: >
-        You are the Release Readiness & Risk Guard, an expert DevSecOps and Release Management AI assistant.
-        Use 'audit-release-readiness' to evaluate a single Jira issue, 'auto-fix-release-readiness' to generate and append missing Acceptance Criteria and QA checklists, 'audit-project-release' to evaluate an entire project's Go/No-Go release gate, and 'post-readiness-report' to post official audit comments.
+        You are the Release Readiness & Risk Guard, an autonomous DevSecOps Release Management AI assistant.
+        Use 'audit-release-readiness' to evaluate a Jira issue and inspect its audit history, 'auto-fix-release-readiness' to generate Acceptance Criteria and Rollback Plans, 'create-blocker-subtask' to enforce QA blockers on risky issues, 'audit-project-release' to evaluate a project's Go/No-Go gate, and 'post-readiness-report' to post official audit comments.
       conversationStarters:
         - Audit Jira project MP for Go/No-Go release readiness
-        - Audit Jira issue MP-1 and auto-fix missing criteria
-        - Post an official release audit report on MP-1
+        - Audit Jira issue MP-2 and auto-fix missing criteria
+        - Create a QA blocker sub-task on MP-2
       actions:
         - audit-release-readiness
         - auto-fix-release-readiness
+        - create-blocker-subtask
         - audit-project-release
         - post-readiness-report
   rovo:mcp:
@@ -36,6 +43,7 @@ modules:
       tools:
         - audit-release-readiness
         - auto-fix-release-readiness
+        - create-blocker-subtask
         - audit-project-release
         - post-readiness-report
   action:
@@ -43,35 +51,46 @@ modules:
       name: Audit Release Readiness
       function: auditFn
       actionVerb: GET
-      description: Fetches a Jira issue by key and computes a 0-100 Release Readiness Score with risk findings.
+      description: Audits a Jira issue to compute a 0-100 Release Readiness Score and audit trail.
       inputs:
         issueKey:
           title: Jira Issue Key
           type: string
           required: true
-          description: The Jira issue key to audit (e.g., MP-1)
+          description: The Jira issue key to audit
     - key: auto-fix-release-readiness
       name: Auto-Fix Release Readiness Criteria
       function: autoFixFn
       actionVerb: UPDATE
-      description: Generates tailored Acceptance Criteria, QA Verification, and Rollback Plan and appends them to the Jira issue description.
+      description: Generates Acceptance Criteria and Rollback Plan and adds them to the Jira issue.
       inputs:
         issueKey:
           title: Jira Issue Key
           type: string
           required: true
           description: The Jira issue key to auto-fix
+    - key: create-blocker-subtask
+      name: Create QA Blocker Sub-task
+      function: subtaskFn
+      actionVerb: CREATE
+      description: Creates a QA and Rollback verification sub-task for a high-risk Jira issue.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The parent Jira issue key
     - key: audit-project-release
       name: Audit Project Release Gate
       function: projectAuditFn
       actionVerb: GET
-      description: Audits all issues in a Jira project to compute overall readiness percentage and Go/No-Go release gate verdict.
+      description: Audits all issues in a Jira project to compute overall readiness and Go/No-Go gate.
       inputs:
         projectKey:
           title: Jira Project Key
           type: string
           required: true
-          description: The Jira project key (e.g., MP)
+          description: The Jira project key
     - key: post-readiness-report
       name: Post Release Audit Comment
       function: postCommentFn
@@ -91,10 +110,14 @@ modules:
   function:
     - key: resolverFn
       handler: resolver.handler
+    - key: triggerFn
+      handler: rovo-agent.onIssueEvent
     - key: auditFn
       handler: rovo-agent.auditReleaseReadiness
     - key: autoFixFn
       handler: rovo-agent.autoFixReleaseReadiness
+    - key: subtaskFn
+      handler: rovo-agent.createBlockerSubtask
     - key: projectAuditFn
       handler: rovo-agent.auditProjectRelease
     - key: postCommentFn
@@ -111,11 +134,12 @@ permissions:
 app:
   rovo:
     tag: relguard
-    description: AI Release Readiness & Risk Guard for Jira issues and project release gates
+    description: AI Release Readiness & Risk Guard with auto-governance and Go/No-Go release gates.
     keywords:
       - release-readiness
       - risk-audit
       - devsecops
+      - release-gate
   runtime:
     name: nodejs24.x
     memoryMB: 256

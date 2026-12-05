@@ -2,6 +2,7 @@ import Resolver from '@forge/resolver';
 import {
   auditReleaseReadiness,
   autoFixReleaseReadiness,
+  createBlockerSubtask,
   auditProjectRelease,
   postReadinessReport
 } from './rovo-agent.js';
@@ -20,6 +21,21 @@ resolver.define('autoFix', async ({ context }) => {
 
 resolver.define('autoFixIssueKey', async ({ payload }) => {
   return await autoFixReleaseReadiness({ issueKey: payload.issueKey });
+});
+
+resolver.define('autoFixBatch', async ({ payload }) => {
+  const keys = payload.issueKeys || [];
+  let fixedCount = 0;
+  for (const k of keys) {
+    const res = await autoFixReleaseReadiness({ issueKey: k });
+    if (res.success) fixedCount++;
+  }
+  return { success: true, fixedCount };
+});
+
+resolver.define('createBlocker', async ({ context }) => {
+  const issueKey = context.extension.issue.key;
+  return await createBlockerSubtask({ issueKey });
 });
 
 resolver.define('runProjectAudit', async ({ context }) => {

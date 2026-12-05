@@ -13,6 +13,41 @@ function extractTextFromADF(adf) {
   return text.trim();
 }
 
+async function getAuditHistory(issueKey) {
+  try {
+    const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/properties/relguard-history`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.value?.history) ? data.value.history : [];
+  } catch {
+    return [];
+  }
+}
+
+async function recordAuditHistory(issueKey, score, verdict, source) {
+  try {
+    const existing = await getAuditHistory(issueKey);
+    const entry = {
+      timestamp: new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC',
+      score,
+      verdict,
+      source
+    };
+    const updated = [entry, ...existing].slice(0, 5);
+    await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/properties/relguard-history`, {
+      method: 'PUT',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ history: updated })
+    });
+    return updated;
+  } catch {
+    return [];
+  }
+}
+
 function evaluateIssueFields(issueKey, fields) {
   const summary = fields.summary || 'No summary';
   const descriptionText = extractTextFromADF(fields.description);
@@ -71,6 +106,7 @@ function evaluateIssueFields(issueKey, fields) {
 
   score = Math.max(0, score);
   const verdict = score >= 75 ? 'SAFE TO SHIP' : score >= 50 ? 'CAUTION - REVIEW' : 'HIGH RISK - DO NOT SHIP';
+  const targetLabel = score >= 75 ? 'relguard-safe' : score >= 50 ? 'relguard-caution' : 'relguard-blocked';
 
   return {
     issueKey,
@@ -80,12 +116,43 @@ function evaluateIssueFields(issueKey, fields) {
     priority,
     assignee,
     labels,
+    targetLabel,
     readinessScore: score,
     verdict,
     findings,
     passedChecks,
     existingDescription: descriptionText
   };
+}
+
+export async function onIssueEvent(event) {
+  const issueKey = event?.issue?.key;
+  if (!issueKey) return;
+
+  try {
+    const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
+    if (!response.ok) return;
+    const issue = await response.json();
+    const audit = evaluateIssueFields(issueKey, issue.fields || {});
+
+    const cleanLabels = audit.labels.filter(l => !l.startsWith('relguard-'));
+    if (!audit.labels.includes(audit.targetLabel) || audit.labels.filter(l => l.startsWith('relguard-')).length > 1) {
+      const nextLabels = [...cleanLabels, audit.targetLabel];
+      await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`, {
+        method: 'PUT',
+        headers: {
+          'Accept': 'application/json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          fields: { labels: nextLabels }
+        })
+      });
+      await recordAuditHistory(issueKey, audit.readinessScore, audit.verdict, `Auto-Trigger (${audit.targetLabel})`);
+    }
+  } catch (err) {
+    console.error('Trigger audit error:', err);
+  }
 }
 
 export async function auditReleaseReadiness(payload) {
@@ -100,7 +167,12 @@ export async function auditReleaseReadiness(payload) {
       return { error: `Could not fetch issue ${issueKey}. Status: ${response.status}` };
     }
     const issue = await response.json();
-    return evaluateIssueFields(issueKey, issue.fields || {});
+    const audit = evaluateIssueFields(issueKey, issue.fields || {});
+    let history = await getAuditHistory(issueKey);
+    if (history.length === 0) {
+      history = await recordAuditHistory(issueKey, audit.readinessScore, audit.verdict, 'Initial Audit');
+    }
+    return { ...audit, history };
   } catch (err) {
     return { error: `Audit failed for ${issueKey}: ${err.message}` };
   }
@@ -175,11 +247,69 @@ export async function autoFixReleaseReadiness(payload) {
     }
 
     const updatedAudit = await auditReleaseReadiness({ issueKey });
+    const history = await recordAuditHistory(issueKey, updatedAudit.readinessScore, updatedAudit.verdict, '1-Click AI Auto-Fix');
     return {
       success: true,
       message: `Auto-injected Acceptance Criteria & Rollback Plan into ${issueKey}!`,
-      updatedAudit
+      updatedAudit: { ...updatedAudit, history }
     };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function createBlockerSubtask(payload) {
+  const issueKey = (payload.issueKey || '').trim().toUpperCase();
+  if (!issueKey) return { success: false, error: 'Missing issueKey' };
+
+  try {
+    const getRes = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
+    if (!getRes.ok) return { success: false, error: `Could not fetch ${issueKey}` };
+    const issue = await getRes.json();
+    const projectKey = issue.fields?.project?.key;
+    const assigneeId = issue.fields?.assignee?.accountId;
+
+    const projRes = await api.asApp().requestJira(route`/rest/api/3/project/${projectKey}`);
+    const projData = projRes.ok ? await projRes.json() : {};
+    const subtaskType = (projData.issueTypes || []).find(t => t.subtask === true);
+
+    if (subtaskType) {
+      const createFields = {
+        project: { key: projectKey },
+        parent: { key: issueKey },
+        summary: `[Release Guard] Complete QA Verification & Rollback Plan for ${issueKey}`,
+        issuetype: { id: subtaskType.id }
+      };
+      if (assigneeId) createFields.assignee = { accountId: assigneeId };
+
+      const createRes = await api.asApp().requestJira(route`/rest/api/3/issue`, {
+        method: 'POST',
+        headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fields: createFields })
+      });
+      if (createRes.ok) {
+        const created = await createRes.json();
+        await recordAuditHistory(issueKey, 0, 'BLOCKER CREATED', `Created Sub-task ${created.key}`);
+        return { success: true, createdKey: created.key, message: `Created QA Blocker Sub-task ${created.key}!` };
+      }
+    }
+
+    const fallbackTaskType = (projData.issueTypes || []).find(t => !t.subtask) || { name: 'Task' };
+    const taskRes = await api.asApp().requestJira(route`/rest/api/3/issue`, {
+      method: 'POST',
+      headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fields: {
+          project: { key: projectKey },
+          summary: `[Release Guard Blocker for ${issueKey}] Complete QA & Rollback Plan`,
+          issuetype: { id: fallbackTaskType.id }
+        }
+      })
+    });
+    if (!taskRes.ok) return { success: false, error: `Failed to create blocker: ${taskRes.status}` };
+    const createdTask = await taskRes.json();
+    await recordAuditHistory(issueKey, 0, 'BLOCKER CREATED', `Created Blocker ${createdTask.key}`);
+    return { success: true, createdKey: createdTask.key, message: `Created Release Guard Blocker ${createdTask.key}!` };
   } catch (err) {
     return { success: false, error: err.message };
   }
@@ -221,6 +351,7 @@ export async function auditProjectRelease(payload) {
         safeCount: 0,
         cautionCount: 0,
         highRiskCount: 0,
+        executiveCertificate: 'No issues found in project.',
         issues: []
       };
     }
@@ -240,6 +371,15 @@ export async function auditProjectRelease(payload) {
       gateDecision = 'CONDITIONAL GO - MITIGATE RISKS';
     }
 
+    const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+    const issueLines = evaluated.map(i => `- ${i.issueKey} (${i.summary}): ${i.readinessScore}/100 [${i.verdict}] | Owner: ${i.assignee}`).join('\n');
+    const executiveCertificate = `=== EXECUTIVE RELEASE READINESS CERTIFICATE ===\n` +
+      `Project: ${projectKey} | Audited: ${timestamp}\n` +
+      `Release Gate Verdict: ${gateDecision}\n` +
+      `Overall Readiness Score: ${averageScore}% (${safeCount} Safe, ${cautionCount} Caution, ${highRiskCount} High Risk)\n\n` +
+      `Issue Breakdown:\n${issueLines}\n` +
+      `Verified by AI Release Readiness & Risk Guard (100% Atlassian Forge)`;
+
     return {
       projectKey,
       totalIssues: evaluated.length,
@@ -248,12 +388,14 @@ export async function auditProjectRelease(payload) {
       safeCount,
       cautionCount,
       highRiskCount,
+      executiveCertificate,
       issues: evaluated.map(i => ({
         key: i.issueKey,
         summary: i.summary,
         status: i.status,
         priority: i.priority,
         assignee: i.assignee,
+        labels: i.labels,
         score: i.readinessScore,
         verdict: i.verdict,
         topRisk: i.findings[0] || 'All release checks passed'
@@ -310,6 +452,7 @@ export async function postReadinessReport(payload) {
       return { success: false, error: `Failed to post comment on ${issueKey}. Status: ${response.status}` };
     }
 
+    await recordAuditHistory(issueKey, 100, 'REPORT POSTED', 'Posted Official Audit Comment');
     return { success: true, message: `Audit report successfully posted to ${issueKey}!` };
   } catch (err) {
     return { success: false, error: err.message };

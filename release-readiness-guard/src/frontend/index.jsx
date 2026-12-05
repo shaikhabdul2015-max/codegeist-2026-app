@@ -6,6 +6,7 @@ const App = () => {
   const [audit, setAudit] = useState(null);
   const [loading, setLoading] = useState(true);
   const [fixing, setFixing] = useState(false);
+  const [blocking, setBlocking] = useState(false);
   const [posting, setPosting] = useState(false);
   const [actionMsg, setActionMsg] = useState('');
 
@@ -31,6 +32,19 @@ const App = () => {
       setActionMsg(`✨ ${res.message}`);
     } else {
       setActionMsg(`❌ ${res.error || 'Auto-fix failed'}`);
+    }
+  };
+
+  const handleCreateBlocker = async () => {
+    setBlocking(true);
+    setActionMsg('');
+    const res = await invoke('createBlocker');
+    setBlocking(false);
+    if (res.success) {
+      setActionMsg(`🚨 ${res.message}`);
+      await fetchAudit();
+    } else {
+      setActionMsg(`❌ ${res.error}`);
     }
   };
 
@@ -62,6 +76,7 @@ const App = () => {
     <Stack space="space.150">
       <Box>
         <Text><Strong>Readiness Score: {audit.readinessScore}/100</Strong> <Badge appearance={badgeAppearance}>{audit.verdict}</Badge></Text>
+        <Text>Auto-Guard Tag: <Strong>{audit.targetLabel}</Strong></Text>
       </Box>
       {audit.findings.length > 0 ? (
         <SectionMessage appearance={audit.readinessScore < 50 ? 'error' : 'warning'} title="Detected Release Risks">
@@ -90,12 +105,25 @@ const App = () => {
             {fixing ? 'Auto-Generating Criteria...' : '✨ 1-Click AI Auto-Fix (Add Criteria & Plan)'}
           </Button>
         )}
+        {audit.readinessScore < 100 && (
+          <Button appearance="warning" isDisabled={blocking} onClick={handleCreateBlocker}>
+            {blocking ? 'Creating QA Blocker...' : '🚨 Create QA Blocker Sub-task'}
+          </Button>
+        )}
         <Button appearance={audit.readinessScore === 100 ? 'primary' : 'default'} isDisabled={posting} onClick={handlePostReport}>
           {posting ? 'Posting Report...' : 'Post Official Audit Report Comment'}
         </Button>
         <Button appearance="subtle" onClick={fetchAudit}>Re-run Audit</Button>
       </Stack>
       {actionMsg && <Text><Strong>{actionMsg}</Strong></Text>}
+      {Array.isArray(audit.history) && audit.history.length > 0 && (
+        <Stack space="space.050">
+          <Text><Strong>📜 Governance & Audit Trail:</Strong></Text>
+          {audit.history.map((h, idx) => (
+            <Text key={idx}>• [{h.timestamp}] {h.source} → {h.verdict}</Text>
+          ))}
+        </Stack>
+      )}
     </Stack>
   );
 };
