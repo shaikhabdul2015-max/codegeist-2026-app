@@ -1,0 +1,66 @@
+modules:
+  jira:issuePanel:
+    - key: release-readiness-panel
+      resource: main
+      resolver:
+        function: resolverFn
+      render: native
+      title: AI Release Readiness & Risk Guard
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  rovo:agent:
+    - key: release-readiness-guard-agent
+      name: Release Readiness Guard
+      description: AI agent that audits Jira issues for release readiness and posts audit reports.
+      prompt: >
+        You are the Release Readiness & Risk Guard. Always call audit-release-readiness first when given a Jira issue key.
+      actions:
+        - audit-release-readiness
+        - post-readiness-report
+  action:
+    - key: audit-release-readiness
+      name: Audit Release Readiness
+      function: auditFn
+      actionVerb: GET
+      description: Fetches a Jira issue by key and computes a 0-100 Release Readiness Score.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira issue key to audit
+    - key: post-readiness-report
+      name: Post Release Audit Comment
+      function: postCommentFn
+      actionVerb: CREATE
+      description: Posts a formatted Release Readiness audit report comment on the Jira issue.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira issue key
+        reportSummary:
+          title: Audit Report Summary
+          type: string
+          required: true
+          description: The report text
+  function:
+    - key: resolverFn
+      handler: resolver.handler
+    - key: auditFn
+      handler: rovo-agent.auditReleaseReadiness
+    - key: postCommentFn
+      handler: rovo-agent.postReadinessReport
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/5f419ca9-ed20-4d8d-8721-463575076aa1
