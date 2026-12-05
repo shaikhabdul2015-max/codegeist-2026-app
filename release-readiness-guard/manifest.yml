@@ -1,12 +1,12 @@
 modules:
-  jira:issuePanel:
-    - key: release-readiness-panel
+  jira:issueContext:
+    - key: release-readiness-context
+      label: Release Readiness Audit
       resource: main
       resolver:
         function: resolverFn
       render: native
       title: AI Release Readiness & Risk Guard
-      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
   rovo:agent:
     - key: release-readiness-guard-agent
       name: Release Readiness Guard
