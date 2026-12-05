@@ -33,7 +33,7 @@ async function recordAuditHistory(issueKey, score, verdict, source) {
       verdict,
       source
     };
-    const updated = [entry, ...existing].slice(0, 5);
+    const updated = [entry, ...existing].slice(0, 6);
     await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/properties/relguard-history`, {
       method: 'PUT',
       headers: {
@@ -48,6 +48,19 @@ async function recordAuditHistory(issueKey, score, verdict, source) {
   }
 }
 
+function detectDomainProfile(lowerText) {
+  if (lowerText.includes('database') || lowerText.includes('schema') || lowerText.includes('migration') || lowerText.includes('sql')) {
+    return { domain: 'Database / Schema Change', riskNote: 'Requires backward-compatible migration & backup verification.' };
+  }
+  if (lowerText.includes('payment') || lowerText.includes('billing') || lowerText.includes('auth') || lowerText.includes('security')) {
+    return { domain: 'FinTech / Security Critical', riskNote: 'Requires security validation, audit logging & zero-downtime fallback.' };
+  }
+  if (lowerText.includes('api') || lowerText.includes('gateway') || lowerText.includes('limiter') || lowerText.includes('deploy')) {
+    return { domain: 'API & Infrastructure', riskNote: 'Requires rate-limit threshold validation & post-deploy telemetry.' };
+  }
+  return { domain: 'Standard Application Change', riskNote: 'Standard unit, integration & rollback checks apply.' };
+}
+
 function evaluateIssueFields(issueKey, fields) {
   const summary = fields.summary || 'No summary';
   const descriptionText = extractTextFromADF(fields.description);
@@ -57,6 +70,9 @@ function evaluateIssueFields(issueKey, fields) {
   const assignee = fields.assignee?.displayName || 'Unassigned';
   const labels = fields.labels || [];
   const subtasks = fields.subtasks || [];
+
+  const lowerAll = (descriptionText + ' ' + summary).toLowerCase();
+  const domainProfile = detectDomainProfile(lowerAll);
 
   let score = 100;
   const findings = [];
@@ -69,7 +85,6 @@ function evaluateIssueFields(issueKey, fields) {
     passedChecks.push('Detailed technical description present.');
   }
 
-  const lowerAll = (descriptionText + ' ' + summary).toLowerCase();
   if (!lowerAll.includes('accept') && !lowerAll.includes('criteria') && !lowerAll.includes('verify') && !lowerAll.includes('test')) {
     score -= 25;
     findings.push('HIGH RISK: Missing Acceptance Criteria or QA Verification steps.');
@@ -79,16 +94,16 @@ function evaluateIssueFields(issueKey, fields) {
 
   if (!lowerAll.includes('rollback') && !lowerAll.includes('security') && !lowerAll.includes('checkout') && !lowerAll.includes('monitor') && !lowerAll.includes('fallback')) {
     score -= 10;
-    findings.push('GOVERNANCE: No Rollback, Monitoring, or Security safeguard mentioned.');
+    findings.push(`DOMAIN GUARDRAIL (${domainProfile.domain}): ${domainProfile.riskNote}`);
   } else {
-    passedChecks.push('Rollback / operational safeguard documented.');
+    passedChecks.push(`Domain safeguard verified (${domainProfile.domain}).`);
   }
 
   if (assignee === 'Unassigned') {
     score -= 15;
     findings.push('OWNERSHIP: Issue is Unassigned (no release owner).');
   } else {
-    passedChecks.push(`Assigned to ${assignee}.`);
+    passedChecks.push(`Accountable owner: ${assignee}.`);
   }
 
   if ((priority === 'Highest' || priority === 'High') && status.toLowerCase() !== 'done') {
@@ -116,6 +131,7 @@ function evaluateIssueFields(issueKey, fields) {
     priority,
     assignee,
     labels,
+    domain: domainProfile.domain,
     targetLabel,
     readinessScore: score,
     verdict,
@@ -178,6 +194,67 @@ export async function auditReleaseReadiness(payload) {
   }
 }
 
+export async function autoAssignReleaseOwner(payload) {
+  const issueKey = (payload.issueKey || '').trim().toUpperCase();
+  if (!issueKey) return { success: false, error: 'Missing issueKey' };
+
+  try {
+    let targetAccountId = null;
+    let targetName = 'Release Owner';
+
+    try {
+      const meRes = await api.asUser().requestJira(route`/rest/api/3/myself`);
+      if (meRes.ok) {
+        const me = await meRes.json();
+        targetAccountId = me.accountId;
+        targetName = me.displayName || 'Active User';
+      }
+    } catch {
+      // Fallback to issue reporter if invoked outside user session
+    }
+
+    if (!targetAccountId) {
+      const issueRes = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
+      if (issueRes.ok) {
+        const issueData = await issueRes.json();
+        targetAccountId = issueData.fields?.reporter?.accountId;
+        targetName = issueData.fields?.reporter?.displayName || 'Reporter';
+      }
+    }
+
+    if (!targetAccountId) {
+      return { success: false, error: 'Could not determine an accountable Jira user to assign.' };
+    }
+
+    const putRes = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`, {
+      method: 'PUT',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        fields: {
+          assignee: { accountId: targetAccountId }
+        }
+      })
+    });
+
+    if (!putRes.ok) {
+      return { success: false, error: `Failed to assign ${issueKey}: ${putRes.status}` };
+    }
+
+    const updatedAudit = await auditReleaseReadiness({ issueKey });
+    const history = await recordAuditHistory(issueKey, updatedAudit.readinessScore, updatedAudit.verdict, `Assigned to ${targetName}`);
+    return {
+      success: true,
+      message: `Assigned ${issueKey} to ${targetName}!`,
+      updatedAudit: { ...updatedAudit, history }
+    };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
 export async function autoFixReleaseReadiness(payload) {
   const issueKey = (payload.issueKey || '').trim().toUpperCase();
   if (!issueKey) {
@@ -194,10 +271,11 @@ export async function autoFixReleaseReadiness(payload) {
     const currentText = extractTextFromADF(fields.description);
     const summary = fields.summary || 'Release Item';
     const issueType = fields.issuetype?.name || 'Task';
+    const domainProfile = detectDomainProfile((currentText + ' ' + summary).toLowerCase());
 
-    const generatedCriteria = `Acceptance Criteria & Release Verification (${issueType} - ${summary}):\n` +
+    const generatedCriteria = `Acceptance Criteria & Release Verification (${domainProfile.domain} - ${issueType}):\n` +
       `1. Verify core functional requirements and edge cases pass automated unit/integration tests.\n` +
-      `2. Confirm security validation, error handling, and performance thresholds in staging.\n` +
+      `2. ${domainProfile.riskNote}\n` +
       `3. Rollback & Monitoring Plan: Feature flag / revert procedure verified with post-deploy telemetry active.`;
 
     const baseText = currentText && currentText.length >= 15
@@ -315,6 +393,23 @@ export async function createBlockerSubtask(payload) {
   }
 }
 
+function buildReleaseNotesMarkdown(projectKey, evaluated, timestamp) {
+  const features = evaluated.filter(i => i.issueType === 'Story' || i.issueType === 'Feature');
+  const bugs = evaluated.filter(i => i.issueType === 'Bug');
+  const tasks = evaluated.filter(i => i.issueType !== 'Story' && i.issueType !== 'Feature' && i.issueType !== 'Bug');
+
+  const formatList = (list) => list.length > 0
+    ? list.map(i => `- **${i.issueKey}**: ${i.summary} _(Owner: ${i.assignee} | Readiness: ${i.readinessScore}/100)_`).join('\n')
+    : '- _None in this release cycle_';
+
+  return `# 🚀 Release Notes — Project ${projectKey}\n` +
+    `**Generated:** ${timestamp} | **Verified Items:** ${evaluated.length}\n\n` +
+    `## ✨ New Features & Enhancements\n${formatList(features)}\n\n` +
+    `## 🛠️ Engineering Tasks & Infrastructure\n${formatList(tasks)}\n\n` +
+    `## 🐛 Bug Fixes & Quality Assurance\n${formatList(bugs)}\n\n` +
+    `---\n_Automatically audited & verified by **AI Release Readiness & Risk Guard** (100% Atlassian Forge)_`;
+}
+
 export async function auditProjectRelease(payload) {
   const projectKey = (payload.projectKey || '').trim().toUpperCase();
   if (!projectKey) {
@@ -341,6 +436,7 @@ export async function auditProjectRelease(payload) {
 
     const data = await response.json();
     const rawIssues = data.issues || [];
+    const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
 
     if (rawIssues.length === 0) {
       return {
@@ -352,6 +448,7 @@ export async function auditProjectRelease(payload) {
         cautionCount: 0,
         highRiskCount: 0,
         executiveCertificate: 'No issues found in project.',
+        releaseNotesMarkdown: 'No issues found in project.',
         issues: []
       };
     }
@@ -371,14 +468,15 @@ export async function auditProjectRelease(payload) {
       gateDecision = 'CONDITIONAL GO - MITIGATE RISKS';
     }
 
-    const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
-    const issueLines = evaluated.map(i => `- ${i.issueKey} (${i.summary}): ${i.readinessScore}/100 [${i.verdict}] | Owner: ${i.assignee}`).join('\n');
+    const issueLines = evaluated.map(i => `- ${i.issueKey} (${i.summary}): ${i.readinessScore}/100 [${i.verdict}] | Domain: ${i.domain} | Owner: ${i.assignee}`).join('\n');
     const executiveCertificate = `=== EXECUTIVE RELEASE READINESS CERTIFICATE ===\n` +
       `Project: ${projectKey} | Audited: ${timestamp}\n` +
       `Release Gate Verdict: ${gateDecision}\n` +
       `Overall Readiness Score: ${averageScore}% (${safeCount} Safe, ${cautionCount} Caution, ${highRiskCount} High Risk)\n\n` +
-      `Issue Breakdown:\n${issueLines}\n` +
+      `Issue Breakdown:\n${issueLines}\n\n` +
       `Verified by AI Release Readiness & Risk Guard (100% Atlassian Forge)`;
+
+    const releaseNotesMarkdown = buildReleaseNotesMarkdown(projectKey, evaluated, timestamp);
 
     return {
       projectKey,
@@ -389,9 +487,12 @@ export async function auditProjectRelease(payload) {
       cautionCount,
       highRiskCount,
       executiveCertificate,
+      releaseNotesMarkdown,
       issues: evaluated.map(i => ({
         key: i.issueKey,
         summary: i.summary,
+        issueType: i.issueType,
+        domain: i.domain,
         status: i.status,
         priority: i.priority,
         assignee: i.assignee,
@@ -404,6 +505,16 @@ export async function auditProjectRelease(payload) {
   } catch (err) {
     return { error: `Project scan failed: ${err.message}` };
   }
+}
+
+export async function generateReleaseNotes(payload) {
+  const audit = await auditProjectRelease(payload);
+  if (audit.error) return audit;
+  return {
+    projectKey: audit.projectKey,
+    totalIssues: audit.totalIssues,
+    releaseNotesMarkdown: audit.releaseNotesMarkdown
+  };
 }
 
 export async function postReadinessReport(payload) {

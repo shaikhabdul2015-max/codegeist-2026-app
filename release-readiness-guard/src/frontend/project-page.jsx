@@ -1,13 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import ForgeReconciler, { Heading, Text, Strong, Badge, Button, Stack, Box, SectionMessage, Spinner, TextArea } from '@forge/react';
+import ForgeReconciler, { Heading, Text, Strong, Badge, Button, Stack, Box, SectionMessage, Spinner, TextArea, ProgressBar, Tabs, TabList, Tab, TabPanel } from '@forge/react';
 import { invoke } from '@forge/bridge';
+
+const POLICIES = {
+  standard: { label: 'Standard Release (75%+)', minAvg: 75, allowHighRisk: false },
+  strict: { label: 'Strict Enterprise / FinTech (90%+)', minAvg: 90, allowHighRisk: false },
+  hotfix: { label: 'Emergency Hotfix (60%+)', minAvg: 60, allowHighRisk: true }
+};
 
 const ProjectCommandCenter = () => {
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [policyKey, setPolicyKey] = useState('standard');
   const [fixingKey, setFixingKey] = useState('');
+  const [assigningKey, setAssigningKey] = useState('');
   const [batchFixing, setBatchFixing] = useState(false);
-  const [showCert, setShowCert] = useState(false);
+  const [batchAssigning, setBatchAssigning] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
 
   const loadProjectAudit = async () => {
@@ -28,7 +36,20 @@ const ProjectCommandCenter = () => {
     const res = await invoke('autoFixIssueKey', { issueKey });
     setFixingKey('');
     if (res.success) {
-      setStatusMsg(`✨ Auto-fixed ${issueKey}! Refreshing project release gate...`);
+      setStatusMsg(`✨ Auto-fixed ${issueKey}! Refreshing release gate...`);
+      await loadProjectAudit();
+    } else {
+      setStatusMsg(`❌ ${res.error}`);
+    }
+  };
+
+  const handleQuickAssign = async (issueKey) => {
+    setAssigningKey(issueKey);
+    setStatusMsg('');
+    const res = await invoke('autoAssignIssueKey', { issueKey });
+    setAssigningKey('');
+    if (res.success) {
+      setStatusMsg(`👤 ${res.message}`);
       await loadProjectAudit();
     } else {
       setStatusMsg(`❌ ${res.error}`);
@@ -49,11 +70,25 @@ const ProjectCommandCenter = () => {
     }
   };
 
+  const handleBatchAssign = async () => {
+    if (!report) return;
+    const targets = report.issues.filter(i => i.assignee === 'Unassigned').map(i => i.key);
+    if (targets.length === 0) return;
+    setBatchAssigning(true);
+    setStatusMsg('');
+    const res = await invoke('autoAssignBatch', { issueKeys: targets });
+    setBatchAssigning(false);
+    if (res.success) {
+      setStatusMsg(`👤 Assigned ${res.assignedCount} unassigned issue(s) to you!`);
+      await loadProjectAudit();
+    }
+  };
+
   if (loading) {
     return (
       <Stack space="space.150">
         <Spinner size="large" />
-        <Text>Scanning all project issues for Release Gate Readiness...</Text>
+        <Text>Scanning all project issues & domain profiles...</Text>
       </Stack>
     );
   }
@@ -62,77 +97,130 @@ const ProjectCommandCenter = () => {
     return <SectionMessage appearance="error"><Text>{report?.error || 'Failed to load project release report.'}</Text></SectionMessage>;
   }
 
-  const gateAppearance = report.gateDecision.startsWith('GO')
+  const activePolicy = POLICIES[policyKey];
+  let dynamicGate = 'GO - APPROVED FOR RELEASE';
+  if ((!activePolicy.allowHighRisk && report.highRiskCount > 0) || report.averageScore < activePolicy.minAvg - 15) {
+    dynamicGate = `NO-GO - BLOCKED BY ${activePolicy.label.toUpperCase()}`;
+  } else if (report.averageScore < activePolicy.minAvg) {
+    dynamicGate = `CONDITIONAL GO - BELOW ${activePolicy.minAvg}% THRESHOLD`;
+  }
+
+  const gateAppearance = dynamicGate.startsWith('GO')
     ? 'confirmation'
-    : report.gateDecision.startsWith('CONDITIONAL')
+    : dynamicGate.startsWith('CONDITIONAL')
     ? 'warning'
     : 'error';
 
   const fixableCount = report.issues.filter(i => i.score < 100).length;
+  const unassignedCount = report.issues.filter(i => i.assignee === 'Unassigned').length;
 
   return (
     <Stack space="space.200">
       <Heading as="h2">🛡️ AI Release Command Center — Project {report.projectKey}</Heading>
 
-      <SectionMessage appearance={gateAppearance} title={`Release Gate Verdict: ${report.gateDecision}`}>
-        <Text>
-          <Strong>Overall Project Readiness: {report.averageScore}%</Strong> across {report.totalIssues} issue(s) —{' '}
-          Safe: {report.safeCount} | Caution: {report.cautionCount} | High Risk: {report.highRiskCount}
-        </Text>
+      <SectionMessage appearance={gateAppearance} title={`Release Gate Verdict: ${dynamicGate}`}>
+        <Stack space="space.075">
+          <Text>
+            <Strong>Overall Project Readiness: {report.averageScore}%</Strong> across {report.totalIssues} issue(s) —{' '}
+            Safe: {report.safeCount} | Caution: {report.cautionCount} | High Risk: {report.highRiskCount}
+          </Text>
+          <ProgressBar appearance={dynamicGate.startsWith('GO') ? 'success' : 'default'} ariaLabel="Project Readiness Progress" value={report.averageScore / 100} />
+        </Stack>
       </SectionMessage>
 
-      <Stack space="space.100">
-        <Button appearance="primary" onClick={loadProjectAudit}>🔄 Re-Scan Entire Project</Button>
-        {fixableCount > 0 && (
-          <Button appearance="default" isDisabled={batchFixing} onClick={handleBatchFix}>
-            {batchFixing ? 'Running Batch Remediation...' : `⚡ Auto-Fix All ${fixableCount} Incomplete Issue(s)`}
-          </Button>
-        )}
-        <Button appearance="subtle" onClick={() => setShowCert(!showCert)}>
-          {showCert ? 'Hide Executive Release Certificate' : '📋 View Executive Release Sign-Off Certificate'}
-        </Button>
-      </Stack>
+      <Box>
+        <Stack space="space.075">
+          <Text><Strong>🎛️ Active Governance Policy Simulator:</Strong> {activePolicy.label}</Text>
+          <Stack space="space.075">
+            <Button appearance={policyKey === 'standard' ? 'primary' : 'default'} onClick={() => setPolicyKey('standard')}>Standard (75%+)</Button>
+            <Button appearance={policyKey === 'strict' ? 'primary' : 'default'} onClick={() => setPolicyKey('strict')}>Strict Enterprise (90%+)</Button>
+            <Button appearance={policyKey === 'hotfix' ? 'primary' : 'default'} onClick={() => setPolicyKey('hotfix')}>Emergency Hotfix (60%+)</Button>
+          </Stack>
+        </Stack>
+      </Box>
 
       {statusMsg && <Text><Strong>{statusMsg}</Strong></Text>}
 
-      {showCert && (
-        <Box padding="space.150">
+      <Tabs id="command-center-tabs">
+        <TabList>
+          <Tab>🛡️ Release Gate & Audit</Tab>
+          <Tab>📰 Auto Release Notes</Tab>
+          <Tab>📋 Executive Certificate</Tab>
+        </TabList>
+
+        <TabPanel>
+          <Stack space="space.150">
+            <Stack space="space.100">
+              <Button appearance="primary" onClick={loadProjectAudit}>🔄 Re-Scan Entire Project</Button>
+              {fixableCount > 0 && (
+                <Button appearance="default" isDisabled={batchFixing} onClick={handleBatchFix}>
+                  {batchFixing ? 'Running Batch Remediation...' : `⚡ Auto-Fix All ${fixableCount} Incomplete Issue(s)`}
+                </Button>
+              )}
+              {unassignedCount > 0 && (
+                <Button appearance="default" isDisabled={batchAssigning} onClick={handleBatchAssign}>
+                  {batchAssigning ? 'Assigning Owners...' : `👤 Auto-Assign All ${unassignedCount} Unassigned Issue(s)`}
+                </Button>
+              )}
+            </Stack>
+
+            <Heading as="h3">Issue-by-Issue Release Risk Breakdown</Heading>
+
+            <Stack space="space.150">
+              {report.issues.map((item) => {
+                const badgeTone = item.score >= 75 ? 'added' : item.score >= 50 ? 'moved' : 'removed';
+                return (
+                  <Box key={item.key} padding="space.150">
+                    <Stack space="space.075">
+                      <Text>
+                        <Strong>{item.key}: {item.summary}</Strong> — <Badge appearance={badgeTone}>{item.score}/100 ({item.verdict})</Badge>
+                      </Text>
+                      <Text>Domain: <Strong>{item.domain}</Strong> | Status: {item.status} | Owner: {item.assignee}</Text>
+                      <Text>Top Finding: {item.topRisk}</Text>
+                      <Stack space="space.075">
+                        {item.score < 100 && (
+                          <Button
+                            appearance="default"
+                            isDisabled={fixingKey === item.key}
+                            onClick={() => handleQuickFix(item.key)}
+                          >
+                            {fixingKey === item.key ? `Fixing ${item.key}...` : `✨ Auto-Fix ${item.key}`}
+                          </Button>
+                        )}
+                        {item.assignee === 'Unassigned' && (
+                          <Button
+                            appearance="subtle"
+                            isDisabled={assigningKey === item.key}
+                            onClick={() => handleQuickAssign(item.key)}
+                          >
+                            {assigningKey === item.key ? `Assigning ${item.key}...` : `👤 Assign ${item.key} to Me`}
+                          </Button>
+                        )}
+                      </Stack>
+                    </Stack>
+                  </Box>
+                );
+              })}
+            </Stack>
+          </Stack>
+        </TabPanel>
+
+        <TabPanel>
           <Stack space="space.100">
-            <Text><Strong>📋 Official Release Readiness Sign-Off Certificate</Strong></Text>
+            <Heading as="h3">📰 Auto-Generated Stakeholder Release Notes (Markdown)</Heading>
+            <Text>Ready to copy-paste into Confluence, Slack, or GitHub Releases:</Text>
+            <TextArea isReadOnly value={report.releaseNotesMarkdown} />
+          </Stack>
+        </TabPanel>
+
+        <TabPanel>
+          <Stack space="space.100">
+            <Heading as="h3">📋 Official Executive Release Sign-Off Certificate</Heading>
+            <Text>Active Policy: <Strong>{activePolicy.label}</Strong> | Gate Verdict: <Strong>{dynamicGate}</Strong></Text>
             <TextArea isReadOnly value={report.executiveCertificate} />
           </Stack>
-        </Box>
-      )}
-
-      <Heading as="h3">Issue-by-Issue Release Risk Breakdown</Heading>
-
-      <Stack space="space.150">
-        {report.issues.map((item) => {
-          const badgeTone = item.score >= 75 ? 'added' : item.score >= 50 ? 'moved' : 'removed';
-          return (
-            <Box key={item.key} padding="space.150">
-              <Stack space="space.075">
-                <Text>
-                  <Strong>{item.key}: {item.summary}</Strong> — <Badge appearance={badgeTone}>{item.score}/100 ({item.verdict})</Badge>
-                </Text>
-                <Text>Status: {item.status} | Priority: {item.priority} | Owner: {item.assignee}</Text>
-                <Text>Top Finding: {item.topRisk}</Text>
-                {item.score < 100 && (
-                  <Box>
-                    <Button
-                      appearance="default"
-                      isDisabled={fixingKey === item.key}
-                      onClick={() => handleQuickFix(item.key)}
-                    >
-                      {fixingKey === item.key ? `Fixing ${item.key}...` : `✨ Auto-Fix ${item.key}`}
-                    </Button>
-                  </Box>
-                )}
-              </Stack>
-            </Box>
-          );
-        })}
-      </Stack>
+        </TabPanel>
+      </Tabs>
     </Stack>
   );
 };

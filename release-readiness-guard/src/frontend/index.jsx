@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import ForgeReconciler, { Text, Strong, Badge, Button, Stack, Box, SectionMessage, Spinner } from '@forge/react';
+import ForgeReconciler, { Text, Strong, Badge, Button, Stack, Box, SectionMessage, Spinner, ProgressBar } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
 const App = () => {
   const [audit, setAudit] = useState(null);
   const [loading, setLoading] = useState(true);
   const [fixing, setFixing] = useState(false);
+  const [assigning, setAssigning] = useState(false);
   const [blocking, setBlocking] = useState(false);
   const [posting, setPosting] = useState(false);
   const [actionMsg, setActionMsg] = useState('');
@@ -35,6 +36,19 @@ const App = () => {
     }
   };
 
+  const handleAutoAssign = async () => {
+    setAssigning(true);
+    setActionMsg('');
+    const res = await invoke('autoAssign');
+    setAssigning(false);
+    if (res.success && res.updatedAudit) {
+      setAudit(res.updatedAudit);
+      setActionMsg(`👤 ${res.message}`);
+    } else {
+      setActionMsg(`❌ ${res.error || 'Auto-assign failed'}`);
+    }
+  };
+
   const handleCreateBlocker = async () => {
     setBlocking(true);
     setActionMsg('');
@@ -51,7 +65,7 @@ const App = () => {
   const handlePostReport = async () => {
     if (!audit) return;
     setPosting(true);
-    const summaryText = `Readiness Score: ${audit.readinessScore}/100 (${audit.verdict}) | Findings: ${audit.findings.length > 0 ? audit.findings.join(' ; ') : 'All checks passed!'}`;
+    const summaryText = `Readiness Score: ${audit.readinessScore}/100 (${audit.verdict}) | Domain: ${audit.domain} | Findings: ${audit.findings.length > 0 ? audit.findings.join(' ; ') : 'All checks passed!'}`;
     const res = await invoke('postReport', { reportSummary: summaryText });
     setPosting(false);
     setActionMsg(res.success ? '✅ Audit report posted to comments!' : `❌ ${res.error}`);
@@ -61,7 +75,7 @@ const App = () => {
     return (
       <Stack space="space.100">
         <Spinner size="medium" />
-        <Text>Running AI Release Readiness & Risk Audit...</Text>
+        <Text>Running AI Release Readiness & Domain Audit...</Text>
       </Stack>
     );
   }
@@ -76,6 +90,8 @@ const App = () => {
     <Stack space="space.150">
       <Box>
         <Text><Strong>Readiness Score: {audit.readinessScore}/100</Strong> <Badge appearance={badgeAppearance}>{audit.verdict}</Badge></Text>
+        <ProgressBar appearance={audit.readinessScore >= 75 ? 'success' : 'default'} ariaLabel="Issue Readiness Score" value={audit.readinessScore / 100} />
+        <Text>Domain Profile: <Strong>{audit.domain}</Strong></Text>
         <Text>Auto-Guard Tag: <Strong>{audit.targetLabel}</Strong></Text>
       </Box>
       {audit.findings.length > 0 ? (
@@ -103,6 +119,11 @@ const App = () => {
         {audit.readinessScore < 100 && (
           <Button appearance="primary" isDisabled={fixing} onClick={handleAutoFix}>
             {fixing ? 'Auto-Generating Criteria...' : '✨ 1-Click AI Auto-Fix (Add Criteria & Plan)'}
+          </Button>
+        )}
+        {audit.assignee === 'Unassigned' && (
+          <Button appearance="default" isDisabled={assigning} onClick={handleAutoAssign}>
+            {assigning ? 'Assigning Owner...' : '👤 Auto-Assign Release Owner (Me)'}
           </Button>
         )}
         {audit.readinessScore < 100 && (
