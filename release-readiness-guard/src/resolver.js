@@ -1,83 +1,20 @@
 import Resolver from '@forge/resolver';
-import {
-  auditReleaseReadiness,
-  autoFixReleaseReadiness,
-  autoAssignReleaseOwner,
-  createBlockerSubtask,
-  auditProjectRelease,
-  mintReleaseSeal,
-  verifyReleaseIntegrity,
-  postReadinessReport
-} from './rovo-agent.js';
+import { auditReleaseReadiness, autoFixReleaseReadiness, humanSignOffIssue, autoAssignReleaseOwner, createBlockerSubtask, auditProjectRelease, mintReleaseSeal, verifyReleaseIntegrity, postReadinessReport } from './rovo-agent.js';
 
 const resolver = new Resolver();
-
-resolver.define('runAudit', async ({ context }) => {
-  const issueKey = context.extension.issue.key;
-  return await auditReleaseReadiness({ issueKey });
-});
-
-resolver.define('autoFix', async ({ context }) => {
-  const issueKey = context.extension.issue.key;
-  return await autoFixReleaseReadiness({ issueKey });
-});
-
-resolver.define('autoAssign', async ({ context }) => {
-  const issueKey = context.extension.issue.key;
-  return await autoAssignReleaseOwner({ issueKey });
-});
-
-resolver.define('autoFixIssueKey', async ({ payload }) => {
-  return await autoFixReleaseReadiness({ issueKey: payload.issueKey });
-});
-
-resolver.define('autoAssignIssueKey', async ({ payload }) => {
-  return await autoAssignReleaseOwner({ issueKey: payload.issueKey });
-});
-
-resolver.define('autoFixBatch', async ({ payload }) => {
-  const keys = payload.issueKeys || [];
-  let fixedCount = 0;
-  for (const k of keys) {
-    const res = await autoFixReleaseReadiness({ issueKey: k });
-    if (res.success) fixedCount++;
-  }
-  return { success: true, fixedCount };
-});
-
-resolver.define('autoAssignBatch', async ({ payload }) => {
-  const keys = payload.issueKeys || [];
-  let assignedCount = 0;
-  for (const k of keys) {
-    const res = await autoAssignReleaseOwner({ issueKey: k });
-    if (res.success) assignedCount++;
-  }
-  return { success: true, assignedCount };
-});
-
-resolver.define('createBlocker', async ({ context }) => {
-  const issueKey = context.extension.issue.key;
-  return await createBlockerSubtask({ issueKey });
-});
-
-resolver.define('runProjectAudit', async ({ context }) => {
-  const projectKey = context.extension.project.key;
-  return await auditProjectRelease({ projectKey });
-});
-
-resolver.define('mintSeal', async ({ context }) => {
-  const projectKey = context.extension.project.key;
-  return await mintReleaseSeal({ projectKey });
-});
-
-resolver.define('verifySeal', async ({ context }) => {
-  const projectKey = context.extension.project.key;
-  return await verifyReleaseIntegrity({ projectKey });
-});
-
-resolver.define('postReport', async ({ payload, context }) => {
-  const issueKey = context.extension.issue.key;
-  return await postReadinessReport({ issueKey, reportSummary: payload.reportSummary });
-});
-
+resolver.define('runAudit', async ({ context }) => auditReleaseReadiness({ issueKey: context.extension.issue.key }));
+resolver.define('autoFix', async ({ context }) => autoFixReleaseReadiness({ issueKey: context.extension.issue.key }));
+resolver.define('humanSignOff', async ({ context }) => humanSignOffIssue({ issueKey: context.extension.issue.key }));
+resolver.define('humanSignOffKey', async ({ payload }) => humanSignOffIssue({ issueKey: payload.issueKey }));
+resolver.define('humanSignOffBatch', async ({ payload }) => { let count = 0; for (const k of (payload.issueKeys || [])) { if ((await humanSignOffIssue({ issueKey: k })).success) count++; } return { success: true, count }; });
+resolver.define('autoAssign', async ({ context }) => autoAssignReleaseOwner({ issueKey: context.extension.issue.key }));
+resolver.define('autoFixIssueKey', async ({ payload }) => autoFixReleaseReadiness({ issueKey: payload.issueKey }));
+resolver.define('autoAssignIssueKey', async ({ payload }) => autoAssignReleaseOwner({ issueKey: payload.issueKey }));
+resolver.define('autoFixBatch', async ({ payload }) => { let fixedCount = 0; for (const k of (payload.issueKeys || [])) { if ((await autoFixReleaseReadiness({ issueKey: k })).success) fixedCount++; } return { success: true, fixedCount }; });
+resolver.define('autoAssignBatch', async ({ payload }) => { let assignedCount = 0; for (const k of (payload.issueKeys || [])) { if ((await autoAssignReleaseOwner({ issueKey: k })).success) assignedCount++; } return { success: true, assignedCount }; });
+resolver.define('createBlocker', async ({ context }) => createBlockerSubtask({ issueKey: context.extension.issue.key }));
+resolver.define('runProjectAudit', async ({ context }) => auditProjectRelease({ projectKey: context.extension.project.key }));
+resolver.define('mintSeal', async ({ context }) => mintReleaseSeal({ projectKey: context.extension.project.key }));
+resolver.define('verifySeal', async ({ context }) => verifyReleaseIntegrity({ projectKey: context.extension.project.key }));
+resolver.define('postReport', async ({ payload, context }) => postReadinessReport({ issueKey: context.extension.issue.key, reportSummary: payload.reportSummary }));
 export const handler = resolver.getDefinitions();

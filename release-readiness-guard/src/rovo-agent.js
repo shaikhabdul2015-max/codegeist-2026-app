@@ -4,13 +4,8 @@ import crypto from 'node:crypto';
 function extractTextFromADF(adf) {
   if (!adf) return '';
   if (typeof adf === 'string') return adf;
-  let text = '';
-  if (adf.text) text += adf.text + ' ';
-  if (Array.isArray(adf.content)) {
-    for (const child of adf.content) {
-      text += extractTextFromADF(child);
-    }
-  }
+  let text = adf.text ? adf.text + ' ' : '';
+  if (Array.isArray(adf.content)) for (const c of adf.content) text += extractTextFromADF(c);
   return text.trim();
 }
 
@@ -20,46 +15,27 @@ async function getAuditHistory(issueKey) {
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data?.value?.history) ? data.value.history : [];
-  } catch {
-    return [];
-  }
+  } catch { return []; }
 }
 
 async function recordAuditHistory(issueKey, score, verdict, source) {
   try {
     const existing = await getAuditHistory(issueKey);
-    const entry = {
-      timestamp: new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC',
-      score,
-      verdict,
-      source
-    };
+    const entry = { timestamp: new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC', score, verdict, source };
     const updated = [entry, ...existing].slice(0, 6);
     await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/properties/relguard-history`, {
-      method: 'PUT',
-      headers: {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json'
-      },
+      method: 'PUT', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({ history: updated })
     });
     return updated;
-  } catch {
-    return [];
-  }
+  } catch { return []; }
 }
 
-function detectDomainProfile(lowerText) {
-  if (lowerText.includes('database') || lowerText.includes('schema') || lowerText.includes('migration') || lowerText.includes('sql')) {
-    return { domain: 'Database / Schema Change', tier: 1, weight: 35, riskNote: 'Requires backward-compatible migration & backup verification.' };
-  }
-  if (lowerText.includes('payment') || lowerText.includes('billing') || lowerText.includes('auth') || lowerText.includes('security')) {
-    return { domain: 'FinTech / Security Critical', tier: 1, weight: 40, riskNote: 'Requires security validation, audit logging & zero-downtime fallback.' };
-  }
-  if (lowerText.includes('api') || lowerText.includes('gateway') || lowerText.includes('limiter') || lowerText.includes('deploy')) {
-    return { domain: 'API & Infrastructure', tier: 2, weight: 25, riskNote: 'Requires rate-limit threshold validation & post-deploy telemetry.' };
-  }
-  return { domain: 'Standard Application Change', tier: 3, weight: 15, riskNote: 'Standard unit, integration & rollback checks apply.' };
+function detectDomainProfile(t) {
+  if (t.includes('database') || t.includes('schema') || t.includes('migration')) return { domain: 'Database / Schema Change', weight: 35, riskNote: 'Requires backward-compatible migration & backup check.' };
+  if (t.includes('payment') || t.includes('auth') || t.includes('security')) return { domain: 'FinTech / Security Critical', weight: 40, riskNote: 'Requires security validation & zero-downtime fallback.' };
+  if (t.includes('api') || t.includes('gateway') || t.includes('limiter')) return { domain: 'API & Infrastructure', weight: 25, riskNote: 'Requires rate-limit validation & post-deploy telemetry.' };
+  return { domain: 'Standard Application Change', weight: 15, riskNote: 'Standard unit, integration & rollback checks apply.' };
 }
 
 function evaluateIssueFields(issueKey, fields) {
@@ -71,669 +47,173 @@ function evaluateIssueFields(issueKey, fields) {
   const assignee = fields.assignee?.displayName || 'Unassigned';
   const labels = fields.labels || [];
   const subtasks = fields.subtasks || [];
-
   const lowerAll = (descriptionText + ' ' + summary).toLowerCase();
   const domainProfile = detectDomainProfile(lowerAll);
 
+  const hasAiContent = descriptionText.includes('Auto-Generated Criteria');
+  const isHumanVerified = labels.includes('relguard-human-verified');
+  const aiUnverified = hasAiContent && !isHumanVerified;
+
   let score = 100;
-  const findings = [];
-  const passedChecks = [];
+  const findings = [], passedChecks = [];
 
-  if (!descriptionText || descriptionText.length < 30) {
-    score -= 25;
-    findings.push('CRITICAL: Missing or insufficient technical description (< 30 chars).');
-  } else {
-    passedChecks.push('Detailed technical description present.');
-  }
+  if (!descriptionText || descriptionText.length < 30) { score -= 25; findings.push('CRITICAL: Missing technical description (< 30 chars).'); }
+  else passedChecks.push('Detailed technical description present.');
 
-  if (!lowerAll.includes('accept') && !lowerAll.includes('criteria') && !lowerAll.includes('verify') && !lowerAll.includes('test')) {
-    score -= 25;
-    findings.push('HIGH RISK: Missing Acceptance Criteria or QA Verification steps.');
-  } else {
-    passedChecks.push('Acceptance Criteria & verification steps defined.');
-  }
+  if (!lowerAll.includes('accept') && !lowerAll.includes('criteria') && !lowerAll.includes('verify') && !lowerAll.includes('test')) { score -= 25; findings.push('HIGH RISK: Missing Acceptance Criteria or QA steps.'); }
+  else passedChecks.push('Acceptance Criteria & verification steps defined.');
 
-  if (!lowerAll.includes('rollback') && !lowerAll.includes('security') && !lowerAll.includes('checkout') && !lowerAll.includes('monitor') && !lowerAll.includes('fallback')) {
-    score -= 10;
-    findings.push(`DOMAIN GUARDRAIL (${domainProfile.domain}): ${domainProfile.riskNote}`);
-  } else {
-    passedChecks.push(`Domain safeguard verified (${domainProfile.domain}).`);
-  }
+  if (aiUnverified) { score -= 15; findings.push('AI RUBBER-STAMP RISK: AI-generated criteria require Human Engineering Sign-Off.'); }
+  else if (hasAiContent && isHumanVerified) passedChecks.push('Human Engineering Sign-Off verified for AI criteria.');
 
-  if (assignee === 'Unassigned') {
-    score -= 15;
-    findings.push('OWNERSHIP: Issue is Unassigned (no release owner).');
-  } else {
-    passedChecks.push(`Accountable owner: ${assignee}.`);
-  }
+  if (!lowerAll.includes('rollback') && !lowerAll.includes('security') && !lowerAll.includes('checkout') && !lowerAll.includes('monitor')) { score -= 10; findings.push(`DOMAIN GUARDRAIL (${domainProfile.domain}): ${domainProfile.riskNote}`); }
+  else passedChecks.push(`Domain safeguard verified (${domainProfile.domain}).`);
 
-  if ((priority === 'Highest' || priority === 'High') && status.toLowerCase() !== 'done') {
-    score -= 15;
-    findings.push(`PRIORITY RISK: ${priority} priority ${issueType} is still in '${status}'.`);
-  }
+  if (assignee === 'Unassigned') { score -= 15; findings.push('OWNERSHIP: Issue is Unassigned.'); }
+  else passedChecks.push(`Accountable owner: ${assignee}.`);
 
   const openSubtasks = subtasks.filter(st => st.fields?.status?.name?.toLowerCase() !== 'done');
-  if (openSubtasks.length > 0) {
-    score -= 10;
-    findings.push(`BLOCKER: ${openSubtasks.length} open sub-task(s) incomplete.`);
-  } else if (subtasks.length > 0) {
-    passedChecks.push('All sub-tasks completed.');
-  }
+  if (openSubtasks.length > 0) { score -= 10; findings.push(`BLOCKER: ${openSubtasks.length} open sub-task(s) incomplete.`); }
 
   score = Math.max(0, score);
   const verdict = score >= 75 ? 'SAFE TO SHIP' : score >= 50 ? 'CAUTION - REVIEW' : 'HIGH RISK - DO NOT SHIP';
   const targetLabel = score >= 75 ? 'relguard-safe' : score >= 50 ? 'relguard-caution' : 'relguard-blocked';
-
-  return {
-    issueKey,
-    summary,
-    issueType,
-    status,
-    priority,
-    assignee,
-    labels,
-    domain: domainProfile.domain,
-    domainTier: domainProfile.tier,
-    domainWeight: domainProfile.weight,
-    targetLabel,
-    readinessScore: score,
-    verdict,
-    findings,
-    passedChecks,
-    existingDescription: descriptionText
-  };
-}
-
-function buildDigitalTwinSimulation(projectKey, evaluated, timestamp) {
-  const sortedByImpact = [...evaluated].sort((a, b) => (b.domainWeight + (100 - b.readinessScore)) - (a.domainWeight + (100 - a.readinessScore)));
-  const epicenter = sortedByImpact[0];
-  const downstreamNodes = sortedByImpact.slice(1);
-
-  const avgRiskGap = evaluated.reduce((acc, i) => acc + (100 - i.readinessScore), 0) / Math.max(1, evaluated.length);
-  const blastRadiusPercent = Math.min(95, Math.max(8, Math.round(avgRiskGap * 0.85 + (epicenter ? epicenter.domainWeight * 0.4 : 10))));
-  const estimatedMttrMinutes = Math.max(4, Math.round(blastRadiusPercent * 0.45));
-
-  const cascadeChains = [];
-  if (epicenter && downstreamNodes.length > 0) {
-    for (const target of downstreamNodes.slice(0, 3)) {
-      cascadeChains.push(
-        `[Epicenter: ${epicenter.issueKey} (${epicenter.domain})] ──▶ cascades to ──▶ [${target.issueKey}: ${target.summary}] (Impact Prob: ${Math.min(92, Math.round(40 + (100 - epicenter.readinessScore) * 0.5))}%)`
-      );
-    }
-  } else if (epicenter) {
-    cascadeChains.push(`[Isolated Node: ${epicenter.issueKey} (${epicenter.domain})] ──▶ Single-service blast boundary.`);
-  }
-
-  const runbookSteps = [
-    `# 🤖 Executable Canary & Rollback Runbook — Project ${projectKey}`,
-    `Generated: ${timestamp} | Simulated Blast Radius: ${blastRadiusPercent}% | Est. MTTR: ${estimatedMttrMinutes} mins`,
-    ``,
-    `## Phase 1: Progressive Canary Rollout`,
-    `1. Deploy ${epicenter ? epicenter.issueKey : 'release bundle'} to 5% Canary traffic ring first.`,
-    `2. Monitor P99 latency, HTTP 5xx error rate (< 0.1%), and DB lock contention for 10 minutes.`,
-    `3. Expand to 25% -> 50% -> 100% only if synthetic health probes pass.`,
-    ``,
-    `## Phase 2: Instant Automated Rollback Trigger`,
-    `- Trigger Condition: Error rate > 0.5% for 60s OR latency spike > 2x baseline.`,
-    `- Command: \`relguard rollback --project=${projectKey} --target=${epicenter ? epicenter.issueKey : 'HEAD~1'} --mode=instant-flag-flip\``,
-    `- Escalation Owner: ${epicenter ? epicenter.assignee : 'Release Lead'}`
-  ].join('\n');
-
-  return {
-    epicenterKey: epicenter ? epicenter.issueKey : 'N/A',
-    epicenterDomain: epicenter ? epicenter.domain : 'N/A',
-    blastRadiusPercent,
-    estimatedMttrMinutes,
-    resilienceGrade: blastRadiusPercent <= 20 ? 'A+ (RESILIENT)' : blastRadiusPercent <= 45 ? 'B (MODERATE COUPLING)' : 'D (HIGH CASCADE RISK)',
-    cascadeChains,
-    runbookSteps
-  };
-}
-
-function computeSnapshotHash(projectKey, evaluated) {
-  const canonical = evaluated
-    .map(i => `${i.issueKey}|${i.summary}|${i.readinessScore}|${i.assignee}|${i.existingDescription}`)
-    .sort()
-    .join('||');
-  return crypto.createHash('sha256').update(`${projectKey}::${canonical}`).digest('hex');
+  return { issueKey, summary, issueType, status, priority, assignee, labels, domain: domainProfile.domain, domainWeight: domainProfile.weight, hasAiContent, isHumanVerified, aiUnverified, targetLabel, readinessScore: score, verdict, findings, passedChecks, existingDescription: descriptionText };
 }
 
 export async function onIssueEvent(event) {
   const issueKey = event?.issue?.key;
   if (!issueKey) return;
-
   try {
-    const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
-    if (!response.ok) return;
-    const issue = await response.json();
-    const audit = evaluateIssueFields(issueKey, issue.fields || {});
-
-    const cleanLabels = audit.labels.filter(l => !l.startsWith('relguard-'));
-    if (!audit.labels.includes(audit.targetLabel) || audit.labels.filter(l => l.startsWith('relguard-')).length > 1) {
-      const nextLabels = [...cleanLabels, audit.targetLabel];
-      await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`, {
-        method: 'PUT',
-        headers: {
-          'Accept': 'application/json',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          fields: { labels: nextLabels }
-        })
-      });
+    const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
+    if (!res.ok) return;
+    const audit = evaluateIssueFields(issueKey, (await res.json()).fields || {});
+    const clean = audit.labels.filter(l => !['relguard-safe', 'relguard-caution', 'relguard-blocked'].includes(l));
+    if (!audit.labels.includes(audit.targetLabel)) {
+      await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`, { method: 'PUT', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: { labels: [...clean, audit.targetLabel] } }) });
       await recordAuditHistory(issueKey, audit.readinessScore, audit.verdict, `Auto-Trigger (${audit.targetLabel})`);
     }
-  } catch (err) {
-    console.error('Trigger audit error:', err);
-  }
+  } catch {}
 }
 
 export async function auditReleaseReadiness(payload) {
   const issueKey = (payload.issueKey || '').trim().toUpperCase();
-  if (!issueKey) {
-    return { error: 'Please provide a valid Jira issue key (e.g., MP-1).' };
-  }
+  if (!issueKey) return { error: 'Invalid issue key.' };
+  const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
+  if (!res.ok) return { error: `Fetch failed: ${res.status}` };
+  const audit = evaluateIssueFields(issueKey, (await res.json()).fields || {});
+  let history = await getAuditHistory(issueKey);
+  if (history.length === 0) history = await recordAuditHistory(issueKey, audit.readinessScore, audit.verdict, 'Initial Audit');
+  return { ...audit, history };
+}
 
-  try {
-    const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
-    if (!response.ok) {
-      return { error: `Could not fetch issue ${issueKey}. Status: ${response.status}` };
-    }
-    const issue = await response.json();
-    const audit = evaluateIssueFields(issueKey, issue.fields || {});
-    let history = await getAuditHistory(issueKey);
-    if (history.length === 0) {
-      history = await recordAuditHistory(issueKey, audit.readinessScore, audit.verdict, 'Initial Audit');
-    }
-    return { ...audit, history };
-  } catch (err) {
-    return { error: `Audit failed for ${issueKey}: ${err.message}` };
+export async function humanSignOffIssue(payload) {
+  const issueKey = (payload.issueKey || '').trim().toUpperCase();
+  let signer = 'Release Engineer';
+  try { const me = await api.asUser().requestJira(route`/rest/api/3/myself`); if (me.ok) signer = (await me.json()).displayName || signer; } catch {}
+  const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
+  if (!res.ok) return { success: false, error: 'Fetch failed' };
+  const labels = (await res.json()).fields?.labels || [];
+  if (!labels.includes('relguard-human-verified')) {
+    await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`, { method: 'PUT', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: { labels: [...labels, 'relguard-human-verified'] } }) });
   }
+  const updatedAudit = await auditReleaseReadiness({ issueKey });
+  const history = await recordAuditHistory(issueKey, updatedAudit.readinessScore, updatedAudit.verdict, `Human Sign-Off (${signer})`);
+  return { success: true, message: `Human Sign-Off recorded for ${issueKey} by ${signer}!`, updatedAudit: { ...updatedAudit, history } };
 }
 
 export async function autoAssignReleaseOwner(payload) {
   const issueKey = (payload.issueKey || '').trim().toUpperCase();
-  if (!issueKey) return { success: false, error: 'Missing issueKey' };
-
-  try {
-    let targetAccountId = null;
-    let targetName = 'Release Owner';
-
-    try {
-      const meRes = await api.asUser().requestJira(route`/rest/api/3/myself`);
-      if (meRes.ok) {
-        const me = await meRes.json();
-        targetAccountId = me.accountId;
-        targetName = me.displayName || 'Active User';
-      }
-    } catch {
-      // Fallback to issue reporter
-    }
-
-    if (!targetAccountId) {
-      const issueRes = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
-      if (issueRes.ok) {
-        const issueData = await issueRes.json();
-        targetAccountId = issueData.fields?.reporter?.accountId;
-        targetName = issueData.fields?.reporter?.displayName || 'Reporter';
-      }
-    }
-
-    if (!targetAccountId) {
-      return { success: false, error: 'Could not determine an accountable Jira user to assign.' };
-    }
-
-    const putRes = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`, {
-      method: 'PUT',
-      headers: {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        fields: {
-          assignee: { accountId: targetAccountId }
-        }
-      })
-    });
-
-    if (!putRes.ok) {
-      return { success: false, error: `Failed to assign ${issueKey}: ${putRes.status}` };
-    }
-
-    const updatedAudit = await auditReleaseReadiness({ issueKey });
-    const history = await recordAuditHistory(issueKey, updatedAudit.readinessScore, updatedAudit.verdict, `Assigned to ${targetName}`);
-    return {
-      success: true,
-      message: `Assigned ${issueKey} to ${targetName}!`,
-      updatedAudit: { ...updatedAudit, history }
-    };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
+  let accId = null, name = 'Owner';
+  try { const me = await api.asUser().requestJira(route`/rest/api/3/myself`); if (me.ok) { const d = await me.json(); accId = d.accountId; name = d.displayName; } } catch {}
+  if (!accId) { const r = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`); if (r.ok) { const d = await r.json(); accId = d.fields?.reporter?.accountId; name = d.fields?.reporter?.displayName; } }
+  if (!accId) return { success: false, error: 'No user found' };
+  await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`, { method: 'PUT', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: { assignee: { accountId: accId } } }) });
+  const updatedAudit = await auditReleaseReadiness({ issueKey });
+  const history = await recordAuditHistory(issueKey, updatedAudit.readinessScore, updatedAudit.verdict, `Assigned to ${name}`);
+  return { success: true, message: `Assigned ${issueKey} to ${name}!`, updatedAudit: { ...updatedAudit, history } };
 }
 
 export async function autoFixReleaseReadiness(payload) {
   const issueKey = (payload.issueKey || '').trim().toUpperCase();
-  if (!issueKey) {
-    return { success: false, error: 'Missing issueKey' };
-  }
-
-  try {
-    const getRes = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
-    if (!getRes.ok) {
-      return { success: false, error: `Failed to fetch ${issueKey}: ${getRes.status}` };
-    }
-    const issue = await getRes.json();
-    const fields = issue.fields || {};
-    const currentText = extractTextFromADF(fields.description);
-    const summary = fields.summary || 'Release Item';
-    const issueType = fields.issuetype?.name || 'Task';
-    const domainProfile = detectDomainProfile((currentText + ' ' + summary).toLowerCase());
-
-    const generatedCriteria = `Acceptance Criteria & Release Verification (${domainProfile.domain} - ${issueType}):\n` +
-      `1. Verify core functional requirements and edge cases pass automated unit/integration tests.\n` +
-      `2. ${domainProfile.riskNote}\n` +
-      `3. Rollback & Monitoring Plan: Feature flag / revert procedure verified with post-deploy telemetry active.`;
-
-    const baseText = currentText && currentText.length >= 15
-      ? currentText
-      : `Technical Implementation Scope: Deliver and validate ${summary} according to production release standards.`;
-
-    const updatedADF = {
-      type: 'doc',
-      version: 1,
-      content: [
-        {
-          type: 'paragraph',
-          content: [{ type: 'text', text: baseText }]
-        },
-        {
-          type: 'paragraph',
-          content: [
-            {
-              type: 'text',
-              text: '🛡️ AI Release Guard Auto-Generated Criteria:',
-              marks: [{ type: 'strong' }]
-            }
-          ]
-        },
-        {
-          type: 'paragraph',
-          content: [{ type: 'text', text: generatedCriteria }]
-        }
-      ]
-    };
-
-    const putRes = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`, {
-      method: 'PUT',
-      headers: {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        fields: {
-          description: updatedADF
-        }
-      })
-    });
-
-    if (!putRes.ok) {
-      return { success: false, error: `Could not update ${issueKey}: ${putRes.status}` };
-    }
-
-    const updatedAudit = await auditReleaseReadiness({ issueKey });
-    const history = await recordAuditHistory(issueKey, updatedAudit.readinessScore, updatedAudit.verdict, '1-Click AI Auto-Fix');
-    return {
-      success: true,
-      message: `Auto-injected Acceptance Criteria & Rollback Plan into ${issueKey}!`,
-      updatedAudit: { ...updatedAudit, history }
-    };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
+  const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
+  if (!res.ok) return { success: false, error: 'Fetch failed' };
+  const fields = (await res.json()).fields || {};
+  const cur = extractTextFromADF(fields.description);
+  const dp = detectDomainProfile((cur + ' ' + (fields.summary || '')).toLowerCase());
+  const base = cur.length >= 15 ? cur : `Technical Scope: Deliver ${fields.summary} to production standards.`;
+  const crit = `Acceptance Criteria (${dp.domain}):\n1. Verify functional & integration tests.\n2. ${dp.riskNote}\n3. Rollback & Monitoring Plan verified.`;
+  await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`, {
+    method: 'PUT', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: { description: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: base }] }, { type: 'paragraph', content: [{ type: 'text', text: 'AegisGate AI Auto-Generated Criteria:', marks: [{ type: 'strong' }] }] }, { type: 'paragraph', content: [{ type: 'text', text: crit }] }] } } })
+  });
+  const updatedAudit = await auditReleaseReadiness({ issueKey });
+  const history = await recordAuditHistory(issueKey, updatedAudit.readinessScore, updatedAudit.verdict, 'AI Auto-Fix (Pending Human Sign-Off)');
+  return { success: true, message: `Auto-injected Criteria into ${issueKey} (Human Sign-Off required)!`, updatedAudit: { ...updatedAudit, history } };
 }
 
 export async function createBlockerSubtask(payload) {
   const issueKey = (payload.issueKey || '').trim().toUpperCase();
-  if (!issueKey) return { success: false, error: 'Missing issueKey' };
-
-  try {
-    const getRes = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
-    if (!getRes.ok) return { success: false, error: `Could not fetch ${issueKey}` };
-    const issue = await getRes.json();
-    const projectKey = issue.fields?.project?.key;
-    const assigneeId = issue.fields?.assignee?.accountId;
-
-    const projRes = await api.asApp().requestJira(route`/rest/api/3/project/${projectKey}`);
-    const projData = projRes.ok ? await projRes.json() : {};
-    const subtaskType = (projData.issueTypes || []).find(t => t.subtask === true);
-
-    if (subtaskType) {
-      const createFields = {
-        project: { key: projectKey },
-        parent: { key: issueKey },
-        summary: `[Release Guard] Complete QA Verification & Rollback Plan for ${issueKey}`,
-        issuetype: { id: subtaskType.id }
-      };
-      if (assigneeId) createFields.assignee = { accountId: assigneeId };
-
-      const createRes = await api.asApp().requestJira(route`/rest/api/3/issue`, {
-        method: 'POST',
-        headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fields: createFields })
-      });
-      if (createRes.ok) {
-        const created = await createRes.json();
-        await recordAuditHistory(issueKey, 0, 'BLOCKER CREATED', `Created Sub-task ${created.key}`);
-        return { success: true, createdKey: created.key, message: `Created QA Blocker Sub-task ${created.key}!` };
-      }
-    }
-
-    const fallbackTaskType = (projData.issueTypes || []).find(t => !t.subtask) || { name: 'Task' };
-    const taskRes = await api.asApp().requestJira(route`/rest/api/3/issue`, {
-      method: 'POST',
-      headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fields: {
-          project: { key: projectKey },
-          summary: `[Release Guard Blocker for ${issueKey}] Complete QA & Rollback Plan`,
-          issuetype: { id: fallbackTaskType.id }
-        }
-      })
-    });
-    if (!taskRes.ok) return { success: false, error: `Failed to create blocker: ${taskRes.status}` };
-    const createdTask = await taskRes.json();
-    await recordAuditHistory(issueKey, 0, 'BLOCKER CREATED', `Created Blocker ${createdTask.key}`);
-    return { success: true, createdKey: createdTask.key, message: `Created Release Guard Blocker ${createdTask.key}!` };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-}
-
-function buildReleaseNotesMarkdown(projectKey, evaluated, timestamp) {
-  const features = evaluated.filter(i => i.issueType === 'Story' || i.issueType === 'Feature');
-  const bugs = evaluated.filter(i => i.issueType === 'Bug');
-  const tasks = evaluated.filter(i => i.issueType !== 'Story' && i.issueType !== 'Feature' && i.issueType !== 'Bug');
-
-  const formatList = (list) => list.length > 0
-    ? list.map(i => `- **${i.issueKey}**: ${i.summary} _(Owner: ${i.assignee} | Readiness: ${i.readinessScore}/100)_`).join('\n')
-    : '- _None in this release cycle_';
-
-  return `# 🚀 Release Notes — Project ${projectKey}\n` +
-    `**Generated:** ${timestamp} | **Verified Items:** ${evaluated.length}\n\n` +
-    `## ✨ New Features & Enhancements\n${formatList(features)}\n\n` +
-    `## 🛠️ Engineering Tasks & Infrastructure\n${formatList(tasks)}\n\n` +
-    `## 🐛 Bug Fixes & Quality Assurance\n${formatList(bugs)}\n\n` +
-    `---\n_Automatically audited & verified by **AegisGate AI** (100% Atlassian Forge)_`;
+  const r = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}`);
+  if (!r.ok) return { success: false, error: 'Fetch failed' };
+  const pk = (await r.json()).fields?.project?.key;
+  const pr = await api.asApp().requestJira(route`/rest/api/3/project/${pk}`);
+  const st = ((pr.ok ? await pr.json() : {}).issueTypes || []).find(t => t.subtask);
+  if (!st) return { success: false, error: 'No subtask type' };
+  const cr = await api.asApp().requestJira(route`/rest/api/3/issue`, { method: 'POST', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ fields: { project: { key: pk }, parent: { key: issueKey }, summary: `[AegisGate AI] QA & Rollback Check for ${issueKey}`, issuetype: { id: st.id } } }) });
+  if (!cr.ok) return { success: false, error: 'Create failed' };
+  const created = await cr.json();
+  await recordAuditHistory(issueKey, 0, 'BLOCKER CREATED', `Created Sub-task ${created.key}`);
+  return { success: true, createdKey: created.key, message: `Created QA Blocker ${created.key}!` };
 }
 
 export async function auditProjectRelease(payload) {
   const projectKey = (payload.projectKey || '').trim().toUpperCase();
-  if (!projectKey) {
-    return { error: 'Please provide a valid Jira project key.' };
-  }
-
-  try {
-    const response = await api.asApp().requestJira(route`/rest/api/3/search/jql`, {
-      method: 'POST',
-      headers: {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        jql: `project = "${projectKey}" ORDER BY updated DESC`,
-        fields: ['summary', 'description', 'status', 'priority', 'issuetype', 'assignee', 'labels', 'subtasks'],
-        maxResults: 50
-      })
-    });
-
-    if (!response.ok) {
-      return { error: `Failed to scan project ${projectKey}. Status: ${response.status}` };
-    }
-
-    const data = await response.json();
-    const rawIssues = data.issues || [];
-    const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
-
-    if (rawIssues.length === 0) {
-      return {
-        projectKey,
-        totalIssues: 0,
-        averageScore: 100,
-        gateDecision: 'NO ISSUES FOUND',
-        safeCount: 0,
-        cautionCount: 0,
-        highRiskCount: 0,
-        liveHash: 'N/A',
-        digitalTwin: buildDigitalTwinSimulation(projectKey, [], timestamp),
-        executiveCertificate: 'No issues found in project.',
-        releaseNotesMarkdown: 'No issues found in project.',
-        issues: []
-      };
-    }
-
-    const evaluated = rawIssues.map(item => evaluateIssueFields(item.key, item.fields || {}));
-    const totalScore = evaluated.reduce((acc, item) => acc + item.readinessScore, 0);
-    const averageScore = Math.round(totalScore / evaluated.length);
-
-    const safeCount = evaluated.filter(i => i.readinessScore >= 75).length;
-    const cautionCount = evaluated.filter(i => i.readinessScore >= 50 && i.readinessScore < 75).length;
-    const highRiskCount = evaluated.filter(i => i.readinessScore < 50).length;
-
-    let gateDecision = 'GO - APPROVED FOR RELEASE';
-    if (highRiskCount > 0 || averageScore < 60) {
-      gateDecision = 'NO-GO - RELEASE BLOCKED';
-    } else if (cautionCount > 0 || averageScore < 80) {
-      gateDecision = 'CONDITIONAL GO - MITIGATE RISKS';
-    }
-
-    const liveHash = computeSnapshotHash(projectKey, evaluated);
-    const digitalTwin = buildDigitalTwinSimulation(projectKey, evaluated, timestamp);
-
-    const issueLines = evaluated.map(i => `- ${i.issueKey} (${i.summary}): ${i.readinessScore}/100 [${i.verdict}] | Domain: ${i.domain} | Owner: ${i.assignee}`).join('\n');
-    const executiveCertificate = `=== ZERO-TRUST EXECUTIVE RELEASE CERTIFICATE ===\n` +
-      `Project: ${projectKey} | Audited: ${timestamp}\n` +
-      `SHA-256 Attestation Fingerprint: ${liveHash}\n` +
-      `Release Gate Verdict: ${gateDecision}\n` +
-      `Overall Readiness Score: ${averageScore}% (${safeCount} Safe, ${cautionCount} Caution, ${highRiskCount} High Risk)\n` +
-      `Digital Twin Blast Radius: ${digitalTwin.blastRadiusPercent}% (Grade: ${digitalTwin.resilienceGrade})\n\n` +
-      `Issue Breakdown:\n${issueLines}\n\n` +
-      `Cryptographically Verified by AegisGate AI`;
-
-    const releaseNotesMarkdown = buildReleaseNotesMarkdown(projectKey, evaluated, timestamp);
-
-    return {
-      projectKey,
-      totalIssues: evaluated.length,
-      averageScore,
-      gateDecision,
-      safeCount,
-      cautionCount,
-      highRiskCount,
-      liveHash,
-      digitalTwin,
-      executiveCertificate,
-      releaseNotesMarkdown,
-      issues: evaluated.map(i => ({
-        key: i.issueKey,
-        summary: i.summary,
-        issueType: i.issueType,
-        domain: i.domain,
-        status: i.status,
-        priority: i.priority,
-        assignee: i.assignee,
-        labels: i.labels,
-        score: i.readinessScore,
-        verdict: i.verdict,
-        topRisk: i.findings[0] || 'All release checks passed'
-      }))
-    };
-  } catch (err) {
-    return { error: `Project scan failed: ${err.message}` };
-  }
+  const res = await api.asApp().requestJira(route`/rest/api/3/search/jql`, { method: 'POST', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ jql: `project = "${projectKey}" ORDER BY updated DESC`, fields: ['summary', 'description', 'status', 'priority', 'issuetype', 'assignee', 'labels', 'subtasks'], maxResults: 50 }) });
+  if (!res.ok) return { error: `Scan failed: ${res.status}` };
+  const evaluated = ((await res.json()).issues || []).map(i => evaluateIssueFields(i.key, i.fields || {}));
+  const ts = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+  const averageScore = evaluated.length ? Math.round(evaluated.reduce((a, b) => a + b.readinessScore, 0) / evaluated.length) : 100;
+  const safeCount = evaluated.filter(i => i.readinessScore >= 75).length;
+  const cautionCount = evaluated.filter(i => i.readinessScore >= 50 && i.readinessScore < 75).length;
+  const highRiskCount = evaluated.filter(i => i.readinessScore < 50).length;
+  const unverifiedAiCount = evaluated.filter(i => i.aiUnverified).length;
+  let gateDecision = 'GO - APPROVED FOR RELEASE';
+  if (highRiskCount > 0 || averageScore < 60) gateDecision = 'NO-GO - RELEASE BLOCKED';
+  else if (cautionCount > 0 || averageScore < 80 || unverifiedAiCount > 0) gateDecision = 'CONDITIONAL GO - HUMAN SIGN-OFF REQUIRED';
+  const liveHash = crypto.createHash('sha256').update(`${projectKey}::` + evaluated.map(i => `${i.issueKey}|${i.readinessScore}|${i.assignee}|${i.isHumanVerified}|${i.existingDescription}`).sort().join('||')).digest('hex');
+  const sorted = [...evaluated].sort((a, b) => (b.domainWeight + (100 - b.readinessScore)) - (a.domainWeight + (100 - a.readinessScore)));
+  const ep = sorted[0];
+  const blastRadiusPercent = Math.min(95, Math.max(8, Math.round((evaluated.reduce((a, i) => a + (100 - i.readinessScore), 0) / Math.max(1, evaluated.length)) * 0.85 + (ep ? ep.domainWeight * 0.4 : 10))));
+  const digitalTwin = { epicenterKey: ep ? ep.issueKey : 'N/A', epicenterDomain: ep ? ep.domain : 'N/A', blastRadiusPercent, estimatedMttrMinutes: Math.max(4, Math.round(blastRadiusPercent * 0.45)), resilienceGrade: blastRadiusPercent <= 20 ? 'A+ (RESILIENT)' : 'B (MODERATE)', cascadeChains: sorted.slice(1, 4).map(t => `[Epicenter: ${ep.issueKey}] -> cascades to -> [${t.issueKey}: ${t.summary}]`), runbookSteps: `# Canary & Rollback Runbook (${projectKey})\n1. Deploy ${ep ? ep.issueKey : 'release'} to 5% Canary traffic.\n2. Trigger Rollback if 5xx error rate > 0.5%.` };
+  const executiveCertificate = `=== AEGISGATE AI ZERO-TRUST CERTIFICATE ===\nProject: ${projectKey} | Audited: ${ts}\nSHA-256: ${liveHash}\nVerdict: ${gateDecision} (${averageScore}%)\nUnverified AI Rubber-Stamp Items: ${unverifiedAiCount}\n\n` + evaluated.map(i => `- ${i.issueKey}: ${i.readinessScore}/100 | AI-Verified: ${i.aiUnverified ? 'PENDING' : 'YES'} | Owner: ${i.assignee}`).join('\n');
+  const releaseNotesMarkdown = `# Release Notes — Project ${projectKey}\nGenerated: ${ts}\n\n` + evaluated.map(i => `- **${i.issueKey}**: ${i.summary} _(Score: ${i.readinessScore}/100 | Owner: ${i.assignee})_`).join('\n');
+  return { projectKey, totalIssues: evaluated.length, averageScore, gateDecision, safeCount, cautionCount, highRiskCount, unverifiedAiCount, liveHash, digitalTwin, executiveCertificate, releaseNotesMarkdown, issues: evaluated.map(i => ({ key: i.issueKey, summary: i.summary, domain: i.domain, status: i.status, assignee: i.assignee, score: i.readinessScore, verdict: i.verdict, aiUnverified: i.aiUnverified, topRisk: i.findings[0] || 'All release & human checks passed' })) };
 }
 
-export async function simulateBlastRadius(payload) {
-  const audit = await auditProjectRelease(payload);
-  if (audit.error) return audit;
-  return {
-    projectKey: audit.projectKey,
-    totalIssues: audit.totalIssues,
-    digitalTwin: audit.digitalTwin
-  };
-}
-
-export async function mintReleaseSeal(payload) {
-  const audit = await auditProjectRelease(payload);
-  if (audit.error) return { success: false, error: audit.error };
-
-  const projectKey = audit.projectKey;
+export async function simulateBlastRadius(p) { const a = await auditProjectRelease(p); return a.error ? a : { projectKey: a.projectKey, digitalTwin: a.digitalTwin }; }
+export async function mintReleaseSeal(p) {
+  const a = await auditProjectRelease(p);
+  if (a.error) return { success: false, error: a.error };
   const sealedAt = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
-  const sealRecord = {
-    sha256: audit.liveHash,
-    sealedAt,
-    averageScore: audit.averageScore,
-    gateDecision: audit.gateDecision,
-    issueSnapshots: audit.issues.map(i => ({ key: i.key, score: i.score, assignee: i.assignee, summary: i.summary }))
-  };
-
-  try {
-    const putRes = await api.asApp().requestJira(route`/rest/api/3/project/${projectKey}/properties/relguard-seal`, {
-      method: 'PUT',
-      headers: {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(sealRecord)
-    });
-
-    if (!putRes.ok) {
-      return { success: false, error: `Failed to store cryptographic seal: ${putRes.status}` };
-    }
-
-    return {
-      success: true,
-      status: 'VERIFIED',
-      message: `Minted SHA-256 Zero-Trust Seal at ${sealedAt}`,
-      seal: sealRecord,
-      liveHash: audit.liveHash,
-      driftedIssues: []
-    };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
+  const seal = { sha256: a.liveHash, sealedAt, averageScore: a.averageScore };
+  await api.asApp().requestJira(route`/rest/api/3/project/${a.projectKey}/properties/relguard-seal`, { method: 'PUT', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(seal) });
+  return { success: true, status: 'VERIFIED', message: `Minted SHA-256 Seal at ${sealedAt}`, seal, liveHash: a.liveHash, driftedIssues: [] };
 }
-
-export async function verifyReleaseIntegrity(payload) {
-  const audit = await auditProjectRelease(payload);
-  if (audit.error) return { success: false, error: audit.error };
-
-  const projectKey = audit.projectKey;
-  try {
-    const getRes = await api.asApp().requestJira(route`/rest/api/3/project/${projectKey}/properties/relguard-seal`);
-    if (!getRes.ok) {
-      return {
-        success: true,
-        status: 'UNSEALED',
-        message: 'No active cryptographic seal found. Mint a SHA-256 seal to lock this release snapshot.',
-        liveHash: audit.liveHash,
-        driftedIssues: []
-      };
-    }
-
-    const data = await getRes.json();
-    const sealed = data?.value || {};
-    const isMatch = sealed.sha256 === audit.liveHash;
-
-    const driftedIssues = [];
-    if (!isMatch && Array.isArray(sealed.issueSnapshots)) {
-      for (const liveItem of audit.issues) {
-        const orig = sealed.issueSnapshots.find(s => s.key === liveItem.key);
-        if (!orig) {
-          driftedIssues.push(`${liveItem.key}: Newly injected issue after release seal!`);
-        } else if (orig.score !== liveItem.score || orig.assignee !== liveItem.assignee || orig.summary !== liveItem.summary) {
-          driftedIssues.push(`${liveItem.key}: Modified post-seal (Score ${orig.score}→${liveItem.score}, Owner ${orig.assignee}→${liveItem.assignee})`);
-        }
-      }
-      if (driftedIssues.length === 0) {
-        driftedIssues.push('Description or Acceptance Criteria text was altered after seal!');
-      }
-    }
-
-    return {
-      success: true,
-      status: isMatch ? 'VERIFIED' : 'TAMPERED',
-      message: isMatch
-        ? `INTEGRITY VERIFIED: Zero post-approval drift since ${sealed.sealedAt}.`
-        : `🚨 TAMPER / DRIFT DETECTED! Live Jira state diverges from SHA-256 seal minted at ${sealed.sealedAt}.`,
-      seal: sealed,
-      liveHash: audit.liveHash,
-      driftedIssues
-    };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
+export async function verifyReleaseIntegrity(p) {
+  const a = await auditProjectRelease(p);
+  if (a.error) return { success: false, error: a.error };
+  const r = await api.asApp().requestJira(route`/rest/api/3/project/${a.projectKey}/properties/relguard-seal`);
+  if (!r.ok) return { success: true, status: 'UNSEALED', message: 'No active cryptographic seal found.', liveHash: a.liveHash, driftedIssues: [] };
+  const sealed = (await r.json())?.value || {};
+  const ok = sealed.sha256 === a.liveHash;
+  return { success: true, status: ok ? 'VERIFIED' : 'TAMPERED', message: ok ? `INTEGRITY VERIFIED: Zero drift since ${sealed.sealedAt}.` : `TAMPER DETECTED: Live state diverges from seal (${sealed.sealedAt}).`, seal: sealed, liveHash: a.liveHash, driftedIssues: ok ? [] : ['Post-approval modification detected!'] };
 }
-
-export async function generateReleaseNotes(payload) {
-  const audit = await auditProjectRelease(payload);
-  if (audit.error) return audit;
-  return {
-    projectKey: audit.projectKey,
-    totalIssues: audit.totalIssues,
-    releaseNotesMarkdown: audit.releaseNotesMarkdown
-  };
-}
-
-export async function postReadinessReport(payload) {
-  const issueKey = (payload.issueKey || '').trim().toUpperCase();
-  const reportSummary = payload.reportSummary || 'Release Readiness Audit completed.';
-
-  try {
-    const bodyData = {
-      body: {
-        type: 'doc',
-        version: 1,
-        content: [
-          {
-            type: 'paragraph',
-            content: [
-              {
-                type: 'text',
-                text: '🛡️ AegisGate AI Report',
-                marks: [{ type: 'strong' }]
-              }
-            ]
-          },
-          {
-            type: 'paragraph',
-            content: [
-              {
-                type: 'text',
-                text: reportSummary
-              }
-            ]
-          }
-        ]
-      }
-    };
-
-    const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
-      method: 'POST',
-      headers: {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(bodyData)
-    });
-
-    if (!response.ok) {
-      return { success: false, error: `Failed to post comment on ${issueKey}. Status: ${response.status}` };
-    }
-
-    await recordAuditHistory(issueKey, 100, 'REPORT POSTED', 'Posted Official Audit Comment');
-    return { success: true, message: `Audit report successfully posted to ${issueKey}!` };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
+export async function generateReleaseNotes(p) { const a = await auditProjectRelease(p); return a.error ? a : { projectKey: a.projectKey, releaseNotesMarkdown: a.releaseNotesMarkdown }; }
+export async function postReadinessReport(p) {
+  const k = (p.issueKey || '').trim().toUpperCase();
+  const r = await api.asApp().requestJira(route`/rest/api/3/issue/${k}/comment`, { method: 'POST', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'AegisGate AI Audit Report', marks: [{ type: 'strong' }] }] }, { type: 'paragraph', content: [{ type: 'text', text: p.reportSummary || 'Audit completed.' }] }] } }) });
+  if (!r.ok) return { success: false, error: `Failed: ${r.status}` };
+  await recordAuditHistory(k, 100, 'REPORT POSTED', 'Posted Official Audit Comment');
+  return { success: true, message: `Audit report posted to ${k}!` };
 }
