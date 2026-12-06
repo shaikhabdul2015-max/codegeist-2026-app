@@ -1,4 +1,4 @@
-# 🛡️ AI Release Readiness & Risk Guard
+# 🛡️ AegisGate AI
 **Autonomous DevSecOps Release Command Center, Predictive Blast-Radius Digital Twin & Zero-Trust SHA-256 Release Seal for Jira & Rovo.**
 
 ## Key Features

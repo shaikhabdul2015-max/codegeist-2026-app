@@ -464,7 +464,7 @@ function buildReleaseNotesMarkdown(projectKey, evaluated, timestamp) {
     `## ✨ New Features & Enhancements\n${formatList(features)}\n\n` +
     `## 🛠️ Engineering Tasks & Infrastructure\n${formatList(tasks)}\n\n` +
     `## 🐛 Bug Fixes & Quality Assurance\n${formatList(bugs)}\n\n` +
-    `---\n_Automatically audited & verified by **AI Release Readiness & Risk Guard** (100% Atlassian Forge)_`;
+    `---\n_Automatically audited & verified by **AegisGate AI** (100% Atlassian Forge)_`;
 }
 
 export async function auditProjectRelease(payload) {
@@ -538,7 +538,7 @@ export async function auditProjectRelease(payload) {
       `Overall Readiness Score: ${averageScore}% (${safeCount} Safe, ${cautionCount} Caution, ${highRiskCount} High Risk)\n` +
       `Digital Twin Blast Radius: ${digitalTwin.blastRadiusPercent}% (Grade: ${digitalTwin.resilienceGrade})\n\n` +
       `Issue Breakdown:\n${issueLines}\n\n` +
-      `Cryptographically Verified by AI Release Readiness & Risk Guard`;
+      `Cryptographically Verified by AegisGate AI`;
 
     const releaseNotesMarkdown = buildReleaseNotesMarkdown(projectKey, evaluated, timestamp);
 
@@ -700,7 +700,7 @@ export async function postReadinessReport(payload) {
             content: [
               {
                 type: 'text',
-                text: '🛡️ AI Release Readiness & Risk Guard Report',
+                text: '🛡️ AegisGate AI Report',
                 marks: [{ type: 'strong' }]
               }
             ]

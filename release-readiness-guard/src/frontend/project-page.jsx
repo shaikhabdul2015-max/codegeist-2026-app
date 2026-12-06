@@ -142,7 +142,7 @@ const ProjectCommandCenter = () => {
 
   return (
     <Stack space="space.200">
-      <Heading as="h2">AI Release Command Center — Project {report.projectKey}</Heading>
+      <Heading as="h2">AegisGate AI Command Center — Project {report.projectKey}</Heading>
 
       <SectionMessage appearance={gateAppearance} title={`Release Gate Verdict: ${dynamicGate}`}>
         <Stack space="space.075">

@@ -5,7 +5,7 @@ modules:
       resolver:
         function: resolverFn
       render: native
-      title: AI Release Readiness & Risk Guard
+      title: AegisGate AI
       label: Release Readiness Audit
   jira:projectPage:
     - key: release-command-center
@@ -22,7 +22,7 @@ modules:
         - avi:jira:updated:issue
   rovo:agent:
     - key: release-readiness-guard-agent
-      name: Release Readiness Guard
+      name: AegisGate AI
       description: AI DevSecOps agent with blast-radius digital twin and SHA-256
         release seals.
       prompt: You are Release Readiness & Risk Guard. Audit issues, simulate blast
@@ -40,7 +40,7 @@ modules:
         - post-readiness-report
   rovo:mcp:
     - key: release-guard-mcp
-      name: Release Readiness Guard MCP
+      name: AegisGate AI MCP
       tools:
         - audit-release-readiness
         - auto-fix-release-readiness
