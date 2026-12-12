@@ -30,23 +30,15 @@ Option 1: Install Directly via Judge Installation Link (Recommended)
 Option 2: Deploy & Run Locally via Atlassian Forge CLI
 
 1. Prerequisites:
-	• Install Node.js (v18+) and the Atlassian Forge CLI (npm install -g @forge/cli).
-	• Log in to your Atlassian Developer account:bash
-forge login
-Use code with caution.
-	• Provision a free Rovo-enabled Codegeist development site (if not already created):bash
-forge site provision
-Use code with caution.
-2. Clone the Repository & Navigate to the App Folder:bash
-git clone https://github.com/shaikhabdul2015-max/codegeist-2026-app.git
-cd codegeist-2026-app/release-readiness-guard
-Use code with caution.
-3. Install Dependencies:bash
-npm install
-Use code with caution.
-4. Register, Deploy & Install the Forge App:bash
-forge register
-forge deploy
-forge install
-Use code with caution.
-(Follow the CLI prompts to select Jira and enter your Rovo-enabled development site URL).
+	• Install Node.js (v18+) and the Atlassian Forge CLI: npm install -g @forge/cli
+	• Log in to your Atlassian Developer account: forge login
+	• Provision a free Rovo-enabled Codegeist development site: forge site provision
+2. Clone the Repository & Navigate to the App Folder:
+	• git clone https://github.com/shaikhabdul2015-max/codegeist-2026-app.git
+	• cd codegeist-2026-app/release-readiness-guard
+3. Install Dependencies:
+	• npm install
+4. Register, Deploy & Install the Forge App:
+	• forge register
+	• forge deploy
+	• forge install
